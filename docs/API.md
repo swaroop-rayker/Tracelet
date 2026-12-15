@@ -71,7 +71,7 @@ the answer is the same 404 as an unknown slug. It is not a fallback: a bad slug 
 
 | Status | Meaning |
 |---|---|
-| `200 text/html` | Capture page: notice, privacy link, `Continue now` with the real destination href, `<noscript>` meta-refresh, hidden honeypot, inline nonce-scoped enrichment script |
+| `200 text/html` | Capture page: without a location request a blank page with one small `privacy` link (SPEC §11 row 49); with one, the consent text and `Continue without sharing` with the real destination href; `<noscript>` meta-refresh, hidden honeypot, inline nonce-scoped enrichment script |
 | `302` | **Rate-limited only.** Redirects straight to the destination with no capture, recorded as `stage='rate_limited'`. The human is never punished for abuse control (F11.AC3) |
 | `404 text/html` | Unknown, inactive, or archived slug. Leaks nothing about which links exist (F2.AC14) |
 | `503 text/html` | The visit could not be recorded. **If the destination is known, the page still redirects** immediately (F15.AC6). It is known if the link was served by this worker before -- a small in-process cache of live links, consulted only when the database cannot answer |

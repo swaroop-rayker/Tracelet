@@ -1369,6 +1369,9 @@ rail** and a right **inspector drawer**:
 owner-only switch per link, optimistic and reversible (UI-13), read as Yes/No by analysts
 (UI-17). The capture page of a link that asks shows plain consent text, "Continue without
 sharing", and the privacy link, and waits up to 15 s for the browser's answer.
+A link that does not ask shows a **blank page** with one small `privacy` link in the
+bottom-right corner (0.75rem, about 5:1 contrast) and nothing else, for its interstitial;
+the tab title is the destination host (SPEC §11 row 49).
 
 **Alerts page** (Telegram, F7):
 

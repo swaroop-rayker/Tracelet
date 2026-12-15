@@ -2,8 +2,12 @@
 {#-
   The capture interstitial (F2.AC1-F2.AC5, RW-4; the hand-off is ADR-0034).
 
-  Works with JavaScript disabled: the <noscript> refresh and the real Continue href
-  both reach the destination without a line of script, and the <noscript> marker image
+  A link that does not ask for location shows a blank page with one small "privacy" link
+  in a corner, and nothing else: no message, no button (SPEC section 11 row 49). A link
+  that asks keeps its consent text and its "Continue without sharing" link (ADR-0021).
+
+  Works with JavaScript disabled: the <noscript> refresh (and, when asking, the real
+  Continue href) reaches the destination without a line of script, and the <noscript> marker image
   tells the server, at once, that no script ran. The script below is additive and is
   always allowed to fail (ADR-0004).
 
@@ -23,7 +27,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
-<title>Redirecting…</title>
+<title>{{ destination_host }}</title>
 {# An empty icon: without it Firefox fetches /favicon.ico, which the CSP refuses (E63). #}
 <link rel="icon" href="data:,">
 {% if not enrich %}<meta http-equiv="refresh" content="0;url={{ destination }}">{% endif %}
@@ -48,6 +52,9 @@
      follows an off-screen link, which is the behaviour being detected (F5.AC6). #}
   .hp { position: absolute; left: -9999px; top: auto; width: 1px; height: 1px; overflow: hidden; }
   .nm { position: absolute; width: 1px; height: 1px; }
+  {# The one thing a link without a location request shows (row 49): small, out of the way,
+     still a readable notice -- about 5:1 against either background. #}
+  .pv { position: fixed; right: .75rem; bottom: .6rem; font-size: .75rem; opacity: .72; }
 </style>
 </head>
 <body>
@@ -62,17 +69,17 @@
   <a class="go" id="skip" href="{{ destination }}" rel="noreferrer">Continue without sharing</a>
   <p class="muted">This link records basic visit details &mdash; <a href="/privacy">privacy</a>.</p>
   {% else %}
-  {# RW-4: one line, a privacy link, a Continue control. Unnoticeable in duration,
-     not in existence. #}
-  <p>Taking you to <strong>{{ destination_host }}</strong>. This link records basic visit details &mdash; <a href="/privacy">privacy</a>.</p>
-  <a class="go" id="go" href="{{ destination }}" rel="noreferrer">Continue now</a>
+  {# RW-4 as amended by row 49: no message and no control, only the privacy link. #}
+  <a class="pv" href="/privacy">privacy</a>
   {% endif %}
 
-  {% if webview == "android" %}
+  {# F2.AC10 as amended by row 49: the open-in-browser affordances only on a page that is
+     already showing text, the location request. #}
+  {% if ask and webview == "android" %}
   {# F2.AC10: hand the destination to the real browser. The fallback URL keeps the
      link working on a device with no Chrome to receive the intent. #}
   <p class="alt"><a href="{{ intent_url }}">Open in your browser</a></p>
-  {% elif webview == "ios" %}
+  {% elif ask and webview == "ios" %}
   {# iOS has no reliable intent equivalent, so the affordance degrades to copying the
      link (F2.AC10). The URL is shown as text too, for when the copy is blocked. #}
   <p class="alt"><button type="button" id="copy">Copy link</button></p>
@@ -106,7 +113,7 @@
   * Then the page waits for the answer, at most cfg.waitMs (400 ms), and leaves. Waiting
     is what keeps the request alive in iOS WKWebView (Instagram, Facebook), which cancels
     an in-flight request the moment the page navigates.
-  * "Continue now" and "Continue without sharing" do the same send-then-wait before
+  * "Continue without sharing" (asking links only) does the same send-then-wait before
     leaving; with no script they are ordinary links.
   * Geolocation: read only where permission is already granted, never prompted, unless
     the link asks (F4.AC1 as amended, RISKS R20, ADR-0021).
@@ -305,7 +312,6 @@
       );
     });
   } else {
-    goNow("go", null);
     safe(function () {
       if (!navigator.geolocation || !navigator.permissions || !navigator.permissions.query) {
         finish({ state: "unsupported" });

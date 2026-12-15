@@ -53,18 +53,26 @@ def test_the_page_carries_a_noscript_refresh_to_the_destination() -> None:
     assert "example.com/landing" in body
 
 
-def test_the_continue_link_is_a_real_href() -> None:
-    """Clickable with scripting off, and the one control a person can always use."""
-    body = _body(_page())
-    assert re.search(r'<a class="go"[^>]* href="https://example\.com/landing\?ref=bio', body)
-    assert "Continue now" in body
+def _visible(body: str) -> str:
+    """What a person sees: the <main> element without the off-screen honeypot and marker."""
+    main = body.split("<main>", 1)[1].split("</main>", 1)[0]
+    main = re.sub(r'<div class="hp".*?</div>', "", main, flags=re.S)
+    main = re.sub(r"<noscript>.*?</noscript>", "", main, flags=re.S)
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", main)).strip()
 
 
-def test_the_notice_names_the_destination_and_links_the_privacy_page() -> None:
-    """RW-4: one visible line, a privacy link, a Continue control."""
+def test_a_link_that_does_not_ask_shows_only_a_privacy_link() -> None:
+    """RW-4 as amended by SPEC section 11 row 49: a blank page, one small privacy link."""
     body = _body(_page())
-    assert "example.com" in body
-    assert 'href="/privacy"' in body
+    assert _visible(body) == "privacy"
+    assert '<a class="pv" href="/privacy">privacy</a>' in body
+    assert "Continue now" not in body
+    assert "Taking you to" not in body
+
+
+def test_the_tab_title_is_the_destination_host() -> None:
+    """An in-app browser shows the title in its header bar: no "Redirecting..." there."""
+    assert "<title>example.com</title>" in _body(_page())
 
 
 # ---------------------------------------------------------------------------
@@ -145,10 +153,10 @@ def test_the_page_waits_for_its_report_at_most_400_ms_then_leaves() -> None:
     assert _config(_page())["waitMs"] == 400
 
 
-def test_continue_now_sends_then_waits_before_leaving() -> None:
-    body = _body(_page())
-    assert '<a class="go" id="go" href="https://example.com/landing?ref=bio"' in body
-    assert 'goNow("go", null);' in body
+def test_continue_without_sharing_sends_then_waits_before_leaving() -> None:
+    body = _body(_page(ask_location=True))
+    assert '<a class="go" id="skip" href="https://example.com/landing?ref=bio"' in body
+    assert 'goNow("skip", { state: "denied" });' in body
     assert "event.preventDefault();" in body
 
 
@@ -230,17 +238,17 @@ def test_the_fallback_page_redirects_immediately_and_runs_no_script() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_an_android_webview_gets_an_intent_handoff() -> None:
-    body = _body(_page(webview_host="instagram", os_family="Android"))
+def test_an_android_webview_gets_an_intent_handoff_when_asking() -> None:
+    body = _body(_page(webview_host="instagram", os_family="Android", ask_location=True))
     assert "intent://example.com/landing" in body
     assert "package=com.android.chrome" in body
     # The fallback URL keeps the link working on a device with no Chrome.
     assert "S.browser_fallback_url=https%3A%2F%2Fexample.com" in body
 
 
-def test_an_ios_webview_gets_a_copy_control_instead() -> None:
+def test_an_ios_webview_gets_a_copy_control_instead_when_asking() -> None:
     """iOS has no reliable intent equivalent."""
-    body = _body(_page(webview_host="instagram", os_family="iOS"))
+    body = _body(_page(webview_host="instagram", os_family="iOS", ask_location=True))
     assert 'id="copy"' in body
     assert "intent://" not in body
 
@@ -249,7 +257,15 @@ def test_an_ios_webview_gets_a_copy_control_instead() -> None:
     ("webview", "os_family"), [(None, "Android"), (None, "iOS"), ("instagram", "Windows")]
 )
 def test_no_affordance_outside_a_mobile_webview(webview: str | None, os_family: str) -> None:
-    body = _body(_page(webview_host=webview, os_family=os_family))
+    body = _body(_page(webview_host=webview, os_family=os_family, ask_location=True))
+    assert "intent://" not in body
+    assert 'id="copy"' not in body
+
+
+@pytest.mark.parametrize("os_family", ["Android", "iOS"])
+def test_no_affordance_when_the_link_does_not_ask(os_family: str) -> None:
+    """Row 49: a link without a location request shows nothing but the privacy link."""
+    body = _body(_page(webview_host="instagram", os_family=os_family))
     assert "intent://" not in body
     assert 'id="copy"' not in body
 
@@ -330,10 +346,10 @@ def test_a_link_that_asks_still_works_without_javascript() -> None:
     assert "Continue without sharing</a>" in body
 
 
-def test_a_link_that_does_not_ask_is_unchanged() -> None:
+def test_a_link_that_does_not_ask_shows_no_text() -> None:
     body = _body(_page())
     assert "would like your location" not in body
-    assert "Continue now" in body
+    assert _visible(body) == "privacy"
     assert _config(_page())["ask"] is False
 
 

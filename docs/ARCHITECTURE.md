@@ -118,7 +118,7 @@ GET /r/{slug}        (bare /r and /r/ resolve the default link instead — F1.AC
  ├─7  mint enrichment nonce = HMAC(visit_id ‖ ip_prefix ‖ exp), 60 s TTL     [F2.AC6]
  │
  └─8  200 text/html — Jinja2, inline critical CSS, zero external assets      [F2.AC1]
-       ├── visible notice + /privacy link + "Continue now" (real href)       [RW-4]
+       ├── a small /privacy link only; consent text when asking    [RW-4, row 49]
        ├── <noscript><meta http-equiv="refresh" content="0;url=…">           [F2.AC3]
        ├── CSS-hidden honeypot link + hidden form field                      [F5.AC6]
        └── inline nonce'd JS, additive only:

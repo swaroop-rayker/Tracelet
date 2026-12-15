@@ -1315,6 +1315,7 @@ account channel with verified addresses; automated traffic in its own section of
 - [ ] `tl reset` (ADR-0039) run once on the VM, the final backup copied off the VM
 - [x] S8 stands down when routed abroad (ADR-0040, engine m3.5; SPEC §11 row 48)
 - [x] Link dialog: the three alert priorities and the alert time zone show their labels
+- [x] A clean redirect: a blank page and a small privacy link unless the link asks (row 49)
 - [ ] The real edge: M9.1's checklist, and the enriched share on Indian mobile data (R30)
 - [ ] The security audit the owner asked for, before launch
 

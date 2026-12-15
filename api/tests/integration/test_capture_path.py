@@ -325,8 +325,8 @@ async def test_a_preview_fetcher_is_recorded_as_a_crawler(db_client: AsyncClient
     assert stored.classification is Classification.CRAWLER
     assert stored.device_class is DeviceClass.BOT
     assert any(s["rule_id"] == "ua.link_preview_fetcher" for s in stored.signals)
-    assert _without_nonce(human.text).count("Continue now") == _without_nonce(fetcher.text).count(
-        "Continue now"
+    assert _without_nonce(human.text).count('class="pv"') == _without_nonce(fetcher.text).count(
+        'class="pv"'
     )
 
 
@@ -627,7 +627,7 @@ async def test_a_database_outage_still_redirects_a_known_link(
 
     assert response.status_code == 503
     assert f'content="0;url={ch.DESTINATION}"' in response.text
-    assert "Continue now" in response.text
+    assert 'href="/privacy"' in response.text
 
 
 async def test_a_database_outage_with_an_unknown_link_says_so(
