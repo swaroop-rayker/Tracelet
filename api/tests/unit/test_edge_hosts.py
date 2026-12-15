@@ -1,4 +1,4 @@
-"""The two Cloudflare hosts in the application (ADR-0033).
+"""The two Cloudflare hosts in the application (ADR-0033, ADR-0038).
 
 * share URLs name the link host, message links the dashboard host;
 * CSRF accepts every dashboard host and compares origins whole (ERRORS E94);
@@ -22,26 +22,24 @@ from tracelet.middleware import HostGateMiddleware, link_host_allows
 
 
 def test_without_the_new_hosts_everything_is_the_site_address() -> None:
-    settings = Settings(site_address="tracelet.duckdns.org")
-    assert settings.link_base_url == "https://tracelet.duckdns.org"
-    assert settings.dashboard_base_url == "https://tracelet.duckdns.org"
-    assert settings.dashboard_hosts == frozenset({"tracelet.duckdns.org"})
-    assert settings.own_hosts == frozenset({"tracelet.duckdns.org"})
+    settings = Settings(site_address="tracelet.example.com")
+    assert settings.link_base_url == "https://tracelet.example.com"
+    assert settings.dashboard_base_url == "https://tracelet.example.com"
+    assert settings.dashboard_hosts == frozenset({"tracelet.example.com"})
+    assert settings.own_hosts == frozenset({"tracelet.example.com"})
 
 
 def test_share_urls_use_the_link_host_and_messages_the_dashboard_host() -> None:
     settings = Settings(
-        site_address="tracelet.duckdns.org",
+        site_address="tracelet.soliton.in",
         link_host="go.soliton.in",
         dashboard_host="tracelet.soliton.in",
     )
     assert settings.link_base_url == "https://go.soliton.in"
     assert settings.dashboard_base_url == "https://tracelet.soliton.in"
-    # The DuckDNS name keeps serving the dashboard during the migration.
-    assert settings.dashboard_hosts == frozenset({"tracelet.duckdns.org", "tracelet.soliton.in"})
-    assert settings.own_hosts == frozenset(
-        {"tracelet.duckdns.org", "go.soliton.in", "tracelet.soliton.in"}
-    )
+    # ADR-0038: one dashboard origin, the Cloudflare-proxied one.
+    assert settings.dashboard_hosts == frozenset({"tracelet.soliton.in"})
+    assert settings.own_hosts == frozenset({"go.soliton.in", "tracelet.soliton.in"})
 
 
 @pytest.mark.parametrize(
@@ -64,7 +62,7 @@ _PRODUCTION = {
     "pepper_fp": SecretStr("c" * 64),
     "database_url": SecretStr("postgresql+asyncpg://tracelet_app:x1@db:5432/tracelet"),
     "migrate_database_url": SecretStr("postgresql+psycopg://tracelet_migrate:x2@db:5432/tracelet"),
-    "site_address": "tracelet.duckdns.org",
+    "site_address": "tracelet.soliton.in",
     # A developer's .env may set the development tunnel, which production refuses.
     "dev_trusted_tunnel": None,
 }
@@ -72,7 +70,29 @@ _PRODUCTION = {
 
 def test_production_refuses_one_host_for_links_and_the_dashboard() -> None:
     with pytest.raises(ValidationError, match="must not serve the dashboard"):
-        Settings(**_PRODUCTION, link_host="x.soliton.in", dashboard_host="x.soliton.in")  # type: ignore[arg-type]  # kwargs typed by the dict
+        Settings.model_validate(
+            {
+                **_PRODUCTION,
+                "site_address": "x.soliton.in",
+                "link_host": "x.soliton.in",
+                "dashboard_host": "x.soliton.in",
+            }
+        )
+
+
+def test_production_refuses_a_site_address_caddy_does_not_serve() -> None:
+    """ADR-0038: with the dashboard host set, Caddy serves no main site."""
+    with pytest.raises(ValidationError, match="must equal TRACELET_DASHBOARD_HOST"):
+        Settings.model_validate(
+            {
+                **_PRODUCTION,
+                "site_address": "tracelet.duckdns.org",
+                "dashboard_host": "tracelet.soliton.in",
+            }
+        )
+    Settings.model_validate(
+        {**_PRODUCTION, "link_host": "go.soliton.in", "dashboard_host": "tracelet.soliton.in"}
+    )
 
 
 # --- CSRF origins (F8.AC11, ERRORS E94) -------------------------------------------
@@ -89,10 +109,10 @@ def _request(headers: dict[str, str], method: str = "POST") -> Request:
     )
 
 
-HOSTS = frozenset({"tracelet.duckdns.org", "tracelet.soliton.in"})
+HOSTS = frozenset({"tracelet.example.com", "tracelet.soliton.in"})
 
 
-@pytest.mark.parametrize("origin", ["https://tracelet.duckdns.org", "https://tracelet.soliton.in"])
+@pytest.mark.parametrize("origin", ["https://tracelet.example.com", "https://tracelet.soliton.in"])
 def test_every_dashboard_host_is_an_accepted_origin(origin: str) -> None:
     csrf.verify(_request({"Origin": origin, "X-CSRF-Token": "t"}), csrf_secret="t", hosts=HOSTS)
 

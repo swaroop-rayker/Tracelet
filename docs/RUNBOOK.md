@@ -5,9 +5,10 @@ when. Commands are copy-paste ready. Values that are secret or private (tokens, 
 passwords, the VM's address) never appear here: they live in the owner's password manager.
 
 Production, today: one GCP e2-micro (Debian 12, 1 vCPU, 1 GB RAM, 2 GB swap, 30 GB disk),
-the checkout at **`/opt/tracelet`** (owner `swaro`, group `docker`, mode 2775), on the free
-subdomain **https://tracelet.duckdns.org** (ADR-0012 degraded mode; M9.1 moves it behind
-Cloudflare). Images come from Docker Hub, `swarooprayker/tracelet-api` and
+the checkout at **`/opt/tracelet`** (owner `swaro`, group `docker`, mode 2775), reached only
+through Cloudflare (ADR-0033, ADR-0038): links on **https://go.soliton.in**, the dashboard on
+**https://tracelet.soliton.in**. The origin's ports accept Cloudflare's addresses only (§8).
+Images come from Docker Hub, `swarooprayker/tracelet-api` and
 `swarooprayker/tracelet-caddy`, tagged with the 12-character commit (ADR-0026).
 
 Reach the VM from the owner's PC:
@@ -19,6 +20,11 @@ gcloud compute ssh <instance> --zone <zone>
 On the VM, **every compose command uses the production override** without a flag:
 `.env` sets `COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml`.
 
+**Run `tl` and compose as `swaro`**, which owns `.env` (0600) and `secrets/cf-origin/` (0700).
+The browser SSH session logs in as a different user, which can read neither, so prefix:
+`sudo -u swaro sh -c 'cd /opt/tracelet && ./scripts/tl <task>'`. Files created there with
+`sudo nano` belong to root: `chown` them to `swaro:docker` afterwards (§8a step 2).
+
 ---
 
 ## 1. What lives where
@@ -29,7 +35,6 @@ On the VM, **every compose command uses the production override** without a flag
 | IP and TOTP encryption key | `/opt/tracelet/secrets/ip_key` | uid 10001 (the api's user), mode 0400, 64 hex characters. A copy is in the password manager. **Not in any backup** (ADR-0007) |
 | Database, backups, geo databases, certificates, fallback pages | Docker volumes `tracelet_*` | `docker compose down -v` deletes them all |
 | What was deployed when | `/opt/tracelet/.deploy/history` | Time, tag, outcome, and the image digests that actually ran |
-| DuckDNS token | `/etc/tracelet/duckdns.curl` | root, 0600, a curl config |
 | Cloudflare Origin CA certificate and key | `/opt/tracelet/secrets/cf-origin/origin.pem`, `origin.key` | The key 0600 (§8a). In the password manager. Not in any backup |
 | Password pepper, Brevo API key | `/opt/tracelet/.env` (`TRACELET_PASSWORD_PEPPER`, `TRACELET_BREVO_API_KEY`) | Losing the pepper means every admin resets through §9's CLI (ADR-0036) |
 | Host baseline | `/etc/...` files from `deploy/host/` | §7 |
@@ -61,7 +66,6 @@ The box runs these itself (times in `TRACELET_REPORTING_TZ`, Asia/Kolkata):
 | 03:00 | Nightly backup, then rotation (7 daily, 4 weekly) | `TRACELET_BACKUP_HOUR` |
 | 1st of the month, after the backup | Restore check | ADR-0022 |
 | Continuously | Geo database updates when due; a missing one is installed at once | F10.AC3 |
-| Every 5 minutes | DuckDNS re-pointed at the VM's address | §8 |
 
 ---
 
@@ -96,7 +100,7 @@ nohup sh -c './scripts/tl deploy; echo TL_EXIT=$?' > ~/deploy.log 2>&1 &
 Then, from the PC:
 
 ```bash
-./scripts/tl live-check https://tracelet.duckdns.org
+./scripts/tl live-check https://tracelet.soliton.in
 ```
 
 Done on 2026-10-11 (`68d511cec87b`).
@@ -138,13 +142,13 @@ Docker Hub tags are mutable. If a tag was overwritten, pull by the digest record
 3. **Secrets.** Either fresh (a new system), which prints the names of what it made and
    never a value:
    ```bash
-   ./scripts/tl secrets tracelet.duckdns.org
+   ./scripts/tl secrets tracelet.soliton.in
    ```
    then fill in by hand the Telegram bot token, `TRACELET_TELEGRAM_OWNER_CHAT_ID`, and the
    MaxMind, IP2Location and IPinfo credentials, and **copy `.env` and `secrets/ip_key` into
    the password manager now**. Or, rebuilding an existing system, paste them from the note
    (§6 step 4).
-4. **Host baseline and DuckDNS** (§7, §8):
+4. **Host baseline** (§7), then **Cloudflare and the firewall** (§8a, §8):
    ```bash
    ./scripts/tl host-setup
    ```
@@ -158,7 +162,7 @@ Docker Hub tags are mutable. If a tag was overwritten, pull by the digest record
    The owner runs the second command themselves: it prints a one-time enrollment link.
    Then, in the dashboard: set the password, enrol TOTP, **save the 10 recovery codes**,
    verify the Telegram chat (Settings), and press "Send test message".
-6. From the PC: `./scripts/tl live-check https://tracelet.duckdns.org`.
+6. From the PC: `./scripts/tl live-check https://tracelet.soliton.in`.
 
 ---
 
@@ -207,9 +211,9 @@ every `ip_enc` readable; the owner signed in with password and TOTP; MILESTONES 
      sealed with `ip_key`, so this also proves the key.
    - System Health → Backups: the restored-from backup is `ok`; press **Verify now** on it.
    - A visit on a test link arrives as a Telegram alert.
-   - `./scripts/tl live-check https://tracelet.duckdns.org` from the PC.
-   - Certificates, the fallback pages and the geo databases come back by themselves within
-     minutes (Let's Encrypt; the api; the scheduler). The ASN profiles wait for 02:00.
+   - `./scripts/tl live-check https://tracelet.soliton.in` from the PC.
+   - The fallback pages and the geo databases come back by themselves within minutes (the
+     api; the scheduler). The Origin CA certificate comes from the password manager (§8a). The ASN profiles wait for 02:00.
 
 If the key is lost, the restore still works, but every `ip_enc` is unreadable and no admin
 can pass TOTP. Generate a new key (`openssl rand -hex 32`, step 4's mode and owner), then the
@@ -232,36 +236,50 @@ Applied by `./scripts/tl host-setup` (idempotent, needs sudo) and checked, read-
 | rsyslog rotated daily or at 100 MB, four kept | `deploy/host/logrotate-rsyslog` | Debian's weekly default grew unbounded |
 | `vm.swappiness = 10` | `deploy/host/sysctl-tracelet.conf` | Page cache goes before program memory (E79) |
 | Ops Agent and OS-config agent stopped and disabled, kept installed | -- | About 100 MB back (owner decision 2026-10-10); patching is unattended-upgrades' |
-| DuckDNS updater | `deploy/host/duckdns-cron` | §8 |
+| DuckDNS updater **removed** (ADR-0038) | -- | `host-setup` deletes `/etc/cron.d/tracelet-duckdns` and its token if present; `host-check` warns while they remain |
 | Container logs capped at 10 MB × 3 | `docker-compose.yml` | Travels with the repository |
 
-Not automated, set once on the VM: Debian 12, the 2 GB `/swapfile` in `/etc/fstab`, the
-firewall (22, 80, 443 only).
+Not automated, set once on the VM: Debian 12, the 2 GB `/swapfile` in `/etc/fstab`. The
+firewall is GCP's, not the VM's: §8.
 
 ---
 
-## 8. DuckDNS (free-subdomain path)
+## 8. The origin firewall: Cloudflare only (ADR-0038)
 
-The VM's external address is **ephemeral**: it changes when the VM is stopped and started.
-`/etc/cron.d/tracelet-duckdns` re-points `tracelet.duckdns.org` at boot and every five
-minutes, with the token read from `/etc/tracelet/duckdns.curl` (root, 0600, one line:
-`url = "https://www.duckdns.org/update?domains=<name>&token=<token>&ip="`). The last answer
-is in `/var/lib/tracelet/duckdns.last` (`OK` or `KO`).
-
-After a stop and start, expect up to five minutes of a stale name -- and update the two
-Cloudflare records by hand (§8a, the restart rule). To force DuckDNS:
+Production is reached only through Cloudflare. The GCP firewall lets web traffic in from
+Cloudflare's published IPv4 ranges only; SSH is unchanged. Done 2026-12-15, from the PC
+(`gcloud` with the custom CA bundle, see the owner's notes):
 
 ```bash
-sudo sh -c 'curl -fsS -K /etc/tracelet/duckdns.curl -o /var/lib/tracelet/duckdns.last' && cat /var/lib/tracelet/duckdns.last
+gcloud compute firewall-rules create tracelet-cloudflare-https --network default \
+  --direction INGRESS --action ALLOW --rules tcp:443 --target-tags tracelet-cf \
+  --source-ranges 173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22
+gcloud compute instances add-tags <instance> --zone <zone> --tags tracelet-cf
+gcloud compute instances remove-tags <instance> --zone <zone> --tags http-server,https-server
+gcloud compute firewall-rules update allow-https-443 --disabled
 ```
 
-M9.1 (a purchased domain behind Cloudflare) replaces this.
+`allow-https-443` has no target tag, so it opened 443 on every instance; it is disabled, not
+deleted, so `--no-disabled` restores it. Port 80 stays closed: Cloudflare reaches the origin on
+443 (Full (strict)) and the Origin CA certificate needs no ACME challenge.
+
+**Check**, from the PC: `curl.exe -m 5 https://<VM address>/` times out (it used to answer),
+while `https://tracelet.soliton.in` still loads.
+
+**When Cloudflare changes its ranges** (cloudflare.com/ips, rare), change together: this rule
+(`gcloud compute firewall-rules update tracelet-cloudflare-https --source-ranges ...`), the
+Caddyfile's `trusted_proxies`, `caddy/edge/cloudflare.caddy` and `tracelet/net.py`
+(`test_caddyfile` keeps the last three equal).
+
+**DuckDNS is retired** (ADR-0038). `tl host-setup` removes the updater
+(`/etc/cron.d/tracelet-duckdns`) and its token; delete the name itself at duckdns.org. Links
+on `tracelet.duckdns.org` no longer work.
 
 ---
 
 ## 8a. Cloudflare: `go.soliton.in` and `tracelet.soliton.in` (ADR-0033)
 
-The DuckDNS name keeps serving throughout; nothing below touches it.
+Done 2026-12-15. The only way in since ADR-0038 (§8).
 
 **1. In the Cloudflare dashboard (zone `soliton.in`):**
 - DNS: `go` and `tracelet`, type A, the VM's address, **Proxied**. The address is ephemeral
@@ -275,24 +293,36 @@ The DuckDNS name keeps serving throughout; nothing below touches it.
   Obfuscation, Cloudflare Web Analytics' automatic injection.
 - Leave Authenticated Origin Pulls **off** until Caddy is configured for it (RISKS R31).
 
-**2. On the VM, the certificate and key** (paste each in the browser SSH session, never in a chat):
+**2. On the VM, the certificate and key** (paste each in the browser SSH session, never in a
+chat). The files must belong to `swaro`, or `tl deploy` cannot see them (2026-12-15: owned by
+the browser-SSH user, the deploy reported `origin.pem is missing`):
 ```bash
-cd /opt/tracelet && install -d -m 700 secrets/cf-origin
-nano secrets/cf-origin/origin.pem       # the Origin Certificate
-nano secrets/cf-origin/origin.key       # the private key
-chmod 600 secrets/cf-origin/origin.key && chmod 644 secrets/cf-origin/origin.pem
-openssl x509 -in secrets/cf-origin/origin.pem -noout -subject -enddate -ext subjectAltName
+sudo install -d -m 700 -o swaro -g docker /opt/tracelet/secrets/cf-origin
+sudo nano /opt/tracelet/secrets/cf-origin/origin.pem       # the Origin Certificate
+sudo nano /opt/tracelet/secrets/cf-origin/origin.key       # the private key
+sudo chown swaro:docker /opt/tracelet/secrets/cf-origin/origin.*
+sudo chmod 600 /opt/tracelet/secrets/cf-origin/origin.key
+sudo chmod 644 /opt/tracelet/secrets/cf-origin/origin.pem
+sudo openssl x509 -in /opt/tracelet/secrets/cf-origin/origin.pem -noout -subject -enddate -ext subjectAltName
+sudo openssl x509 -in /opt/tracelet/secrets/cf-origin/origin.pem -noout -pubkey | sha256sum
+sudo openssl pkey -in /opt/tracelet/secrets/cf-origin/origin.key -pubout | sha256sum   # the same hash
 ```
 Copy both into the password manager.
 
-**3. `.env` on the VM** (then update the password-manager note, §1):
+**3. `.env` on the VM** (`sudo nano /opt/tracelet/.env`, then
+`sudo chown swaro:docker /opt/tracelet/.env && sudo chmod 600 /opt/tracelet/.env`, then
+update the password-manager note, §1). Each name once; `TRACELET_BEHIND_CLOUDFLARE` replaces
+the existing `false` line:
 ```
+TRACELET_SITE_ADDRESS=tracelet.soliton.in
 TRACELET_EDGE_PROFILE=cloudflare
 TRACELET_LINK_HOST=go.soliton.in
 TRACELET_DASHBOARD_HOST=tracelet.soliton.in
 TRACELET_BEHIND_CLOUDFLARE=true
 TRACELET_PASSWORD_PEPPER=<openssl rand -hex 32>
 ```
+`TRACELET_SITE_ADDRESS` must equal the dashboard host (ADR-0038): the api refuses to start
+otherwise, and `tl deploy` refuses before restarting anything.
 
 **4. Deploy** a release that contains ADR-0033 (§3). `tl deploy` runs `caddy validate` with the
 real certificate before restarting anything and refuses a missing host, file or a key that is
@@ -322,8 +352,8 @@ and Google's live migration keep it.
 - **Restart the VM with `sudo reboot`**, never Stop then Start in the GCP console.
 - **If it was stopped and started anyway:** find the new address
   (`gcloud compute instances describe <instance> --zone <zone> --format='get(networkInterfaces[0].accessConfigs[0].natIP)'`),
-  then in Cloudflare → DNS edit the `go` and `tracelet` A records to it. Links on `soliton.in`
-  fail until then (Cloudflare 521/522); DuckDNS re-points itself within five minutes as before.
+  then in Cloudflare → DNS edit the `go` and `tracelet` A records to it. Links and the
+  dashboard fail until then (Cloudflare 521/522); there is no other way in but SSH.
 
 ## 8b. Email (Brevo, ADR-0035)
 
@@ -351,6 +381,33 @@ In order of preference:
    cd /opt/tracelet && docker compose run --rm cli tracelet admin reset-password --email <owner email>
    ```
    The owner runs it: it prints a one-time link.
+
+---
+
+## 9a. Starting again: `tl reset` (ADR-0039)
+
+Erases every admin, link, visit, alert, geofence, annotation, saved view, label, backup and
+the audit log, and keeps how the system runs (geo databases and ASN profiles, tuning,
+retention and alert settings, `.env`, every secret, the Origin certificate). Done 2026-12-15
+at the end of the test period. On the VM, in the browser SSH session (it asks for `ERASE`):
+
+```bash
+sudo -u swaro sh -c 'cd /opt/tracelet && ./scripts/tl reset <new owner email>'
+```
+
+1. It prints what it will erase and waits for `ERASE`.
+2. **A final backup** to `~swaro/tracelet-final-<UTC stamp>.dump` (0600), with its SHA-256.
+   If that fails, nothing is erased.
+3. Stops the api (Caddy keeps redirecting from its fallback pages), erases in one transaction
+   (`db/reset.sql`), removes the old backups, starts the api.
+4. Creates the new owner and prints the one-time enrolment link: set the password, enrol
+   TOTP, save the recovery codes, verify Telegram and email (Settings).
+
+Then copy the final backup off the VM and delete it there (it is the only copy of the erased
+data; restoring it needs `ip_key`, §6):
+```bash
+gcloud compute scp <instance>:/home/swaro/tracelet-final-<stamp>.dump . --zone <zone>
+```
 
 ---
 

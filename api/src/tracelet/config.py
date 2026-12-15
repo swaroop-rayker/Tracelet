@@ -419,6 +419,14 @@ class Settings(BaseSettings):
         # ADR-0035: the file sink writes every message, tokens included, to a directory.
         if self.email_provider == "file":
             problems.append("TRACELET_EMAIL_PROVIDER=file is development only")
+        # ADR-0038: under the Cloudflare profile Caddy serves no site but the two hosts, so
+        # the site address the app builds its own URLs and CSRF origins from must be the
+        # dashboard host. Checked again by `tl` before a restart.
+        if self.dashboard_host and self.site_address.split(":", 1)[0] != self.dashboard_host:
+            problems.append(
+                "TRACELET_SITE_ADDRESS must equal TRACELET_DASHBOARD_HOST when the dashboard "
+                "host is set: Caddy serves no other site (ADR-0038)"
+            )
         if self.link_host and self.link_host == self.dashboard_host:
             problems.append(
                 "TRACELET_LINK_HOST and TRACELET_DASHBOARD_HOST are the same host; the link "

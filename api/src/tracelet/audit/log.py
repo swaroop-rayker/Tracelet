@@ -121,6 +121,8 @@ class Action:
     BACKUP_DOWNLOADED: Final = "backup.downloaded"  # the only off-VM path, F12.AC11
     RESTORE_CHECK_REQUESTED: Final = "backup.restore_check_requested"
     BACKUP_ADOPTED: Final = "backup.adopted"  # after a bare-metal restore, ADR-0030
+    # Written by db/reset.sql, not by Python: the first row after `tl reset` (ADR-0039).
+    DATA_RESET: Final = "system.data_reset"
     GEO_DB_UPDATE_REQUESTED: Final = "geodb.update_requested"
     GEO_DB_TOGGLED: Final = "geodb.toggled"
 

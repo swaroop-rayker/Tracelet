@@ -3,6 +3,8 @@
 **Status:** Accepted (2026-12-15). Requested by the repository owner ("configure the reverse
 proxy and the app to serve `go.soliton.in` and `tracelet.soliton.in` and fix Cloudflare
 Error 525").
+**Amended by:** ADR-0038 (2026-12-15): the DuckDNS site no longer runs beside the split
+hosts, and the origin admits Cloudflare's ranges only.
 **Deciders:** repository owner
 **Amends:** ADR-0012 (deployment topology: one site address); SPEC F13.AC5, F13.AC6
 (SPEC §11 row 41); MILESTONES M9.1

@@ -988,6 +988,10 @@ admins `ON DELETE SET NULL`.
    file (copied into the new volume), its size and SHA-256, and the restored database's counts
    taken before anything is written; `finished_at` is the adoption time. Every other `ok` row
    whose file stayed on the old volume becomes `pruned`. One `backup.adopted` audit row.
+6. **After `tl reset`** (ADR-0039, F12.AC15) `backups` and `restore_checks` are empty and the
+   backup volume holds no file: every dump held the erased data. The final backup sits outside
+   the volume and has no row. The new `audit_log` begins with one `system.data_reset` row
+   (`detail`: the final backup's file name and the rows erased per table).
 
 ## 9. Derived and cached data
 

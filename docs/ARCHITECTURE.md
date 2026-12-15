@@ -1,7 +1,7 @@
 # ARCHITECTURE — Tracelet
 
 **Status:** approved at Gate 3, 2026-09-25.
-Decisions here are recorded individually in `docs/decisions/ADR-0001` through `ADR-0037`.
+Decisions here are recorded individually in `docs/decisions/ADR-0001` through `ADR-0040`.
 This document says **what the parts are and how data moves between them**. The ADRs say
 **why**. If you change anything in this file, the ADR comes first — CLAUDE.md section 2.
 
@@ -200,6 +200,7 @@ field sets. See ADR-0005; the deep explanation with worked numbers is in
   PTR record   ────►│ S6  rDNS city-code lexicon   ★ India key  │
   ASN + org    ────►│ S7  ISP org-name parsing                  │
   CF-Ray       ────►│ S8  edge colo → metro        ★ webview-safe│
+  CF-IPCountry ────►│     (only in that country, ADR-0040)      │
   IP /24 (out) ───►│ S9  ipwho.is, by prefix      toggleable    │
   browser tz   ────►│ S11 timezone cross-check     rejects only  │
                     └────────────────────┬──────────────────────┘

@@ -5,6 +5,14 @@ It is the nearest PoP *by routing*, which is a metro hint rather than a location
 visitor in Pune may well be served from Mumbai (RISKS R1). The priors in ``config`` say
 so -- strong on the country, weak on the city.
 
+**Only when the edge is in the visitor's country** (ADR-0040). On Cloudflare's free plan
+several Indian ISPs are routed to Singapore (measured 2026-12-15: ``colo=SIN``,
+``loc=IN``), and the edge would then vote SG with the country prior of 0.85 against every
+database. Cloudflare's own geolocation of the visitor, ``CF-IPCountry`` (``cf_country``),
+decides: a different country means the edge says where the route went, not where the
+visitor is, and the source produces nothing. Unknown (``XX``) or absent, the edge is used
+as before.
+
 ``visits.cf_colo`` is only ever set from a verified Cloudflare peer (F13.AC6), so this
 source cannot be steered by a forged ``CF-Ray`` header. On the free-subdomain path there
 is no Cloudflare and no colo (ADR-0012), and the source is simply empty.
@@ -30,12 +38,24 @@ def colos() -> dict[str, dict[str, Any]]:
     return table
 
 
+def routed_abroad(edge_country: str, visitor_country: str | None) -> bool:
+    """True when Cloudflare places the visitor in another country than its edge."""
+    if visitor_country is None:
+        return False
+    visitor = visitor_country.strip().upper()
+    if visitor in {"", "XX"}:
+        return False
+    return visitor != edge_country.upper()
+
+
 async def produce(inp: SourceInput) -> list[Candidate]:
     if not inp.cf_colo:
         return []
     code = inp.cf_colo.strip().upper()
     entry = colos().get(code)
     if entry is None:
+        return []
+    if routed_abroad(entry["country"], inp.cf_country):
         return []
     return [
         Candidate(

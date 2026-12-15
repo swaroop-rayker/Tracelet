@@ -40,6 +40,7 @@ def _repo_root() -> Path:
 ROOT = _repo_root()
 CADDYFILE = (ROOT / "Caddyfile").read_text(encoding="utf-8")
 CLOUDFLARE_PROFILE = (ROOT / "caddy" / "edge" / "cloudflare.caddy").read_text(encoding="utf-8")
+DIRECT_PROFILE = (ROOT / "caddy" / "edge" / "direct.caddy").read_text(encoding="utf-8")
 EXPECTED = {str(network) for network in CLOUDFLARE_RANGES}
 
 
@@ -103,9 +104,12 @@ def test_the_capture_only_snippet_proxies_nothing_but_capture_and_privacy() -> N
     assert "file_server" not in snippet.split("import fallback_pages")[0]
 
 
-def test_the_main_site_keeps_the_whole_application() -> None:
-    """The DuckDNS name keeps working through the migration (ADR-0033, SPEC §11 row 33)."""
-    assert "{$TRACELET_SITE_ADDRESS:localhost} {\n\timport full_app\n}" in CADDYFILE
+def test_only_the_direct_profile_has_a_main_site() -> None:
+    """ADR-0038: under `cloudflare` the origin answers the two proxied hosts and nothing
+    else, so the main site lives in `direct` alone."""
+    assert "{$TRACELET_SITE_ADDRESS:localhost} {" not in CADDYFILE
+    assert "{$TRACELET_SITE_ADDRESS:localhost} {\n\timport full_app\n}" in DIRECT_PROFILE
+    assert "TRACELET_SITE_ADDRESS" not in CLOUDFLARE_PROFILE
 
 
 def test_the_access_log_never_writes_the_peer_address() -> None:

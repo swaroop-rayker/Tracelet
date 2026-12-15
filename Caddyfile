@@ -5,16 +5,15 @@
 # baseline security headers, serves the built SPA as static files, and proxies
 # the API and capture surfaces to the app.
 #
-# The main site (ADR-0012, F13.AC5) serves the whole application:
-#   TRACELET_SITE_ADDRESS=localhost              → dev, Caddy internal CA
-#   TRACELET_SITE_ADDRESS=tracelet.example.com   → purchased domain, Let's Encrypt
-#   TRACELET_SITE_ADDRESS=tracelet.duckdns.org   → free subdomain, DEGRADED MODE
-#
-# The edge profile adds hosts (ADR-0033), from caddy/edge/<profile>.caddy:
-#   TRACELET_EDGE_PROFILE=direct      → nothing more (the default)
+# The sites come from the edge profile, caddy/edge/<profile>.caddy (ADR-0033, ADR-0038):
+#   TRACELET_EDGE_PROFILE=direct      → TRACELET_SITE_ADDRESS serves the whole app
+#                                       (the default: localhost in development with
+#                                       Caddy's internal CA, or a purchased domain with
+#                                       Let's Encrypt)
 #   TRACELET_EDGE_PROFILE=cloudflare  → TRACELET_LINK_HOST (capture only) and
 #                                       TRACELET_DASHBOARD_HOST (everything), both
-#                                       behind Cloudflare with the Origin CA certificate
+#                                       behind Cloudflare with the Origin CA certificate,
+#                                       and no other site (production)
 # ---------------------------------------------------------------------------
 {
 	# No `email` directive, deliberately. Caddy's {$VAR:default} substitutes only
@@ -328,9 +327,6 @@ Disallow: /
 	import access_log
 }
 
-{$TRACELET_SITE_ADDRESS:localhost} {
-	import full_app
-}
-
-# The edge profile's extra hosts (ADR-0033). `direct` adds none.
+# The sites (ADR-0033, ADR-0038): `direct` serves TRACELET_SITE_ADDRESS, `cloudflare`
+# the link host and the dashboard host and nothing else.
 import /etc/caddy/edge/{$TRACELET_EDGE_PROFILE:direct}.caddy

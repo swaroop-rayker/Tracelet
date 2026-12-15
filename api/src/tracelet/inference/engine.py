@@ -101,6 +101,7 @@ class VisitFacts:
     gps_accuracy_m: Decimal | None
     tz_iana: str | None
     cf_colo: str | None
+    cf_country: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,6 +259,7 @@ async def infer_visit(
         gps=_gps(facts),
         tz_iana=facts.tz_iana,
         cf_colo=facts.cf_colo,
+        cf_country=facts.cf_country,
         asn=asn,
     )
 
@@ -626,6 +628,7 @@ async def _claim(
                 v.gps_accuracy_m,
                 v.tz_iana,
                 v.cf_colo,
+                v.cf_country,
             ),
             v,
         )

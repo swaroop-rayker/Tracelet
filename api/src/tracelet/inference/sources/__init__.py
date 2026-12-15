@@ -45,4 +45,6 @@ class SourceInput:
     gps: Gps | None = None
     tz_iana: str | None = None
     cf_colo: str | None = None
+    # Cloudflare's own country for the visitor (CF-IPCountry), from a verified peer only.
+    cf_country: str | None = None
     asn: AsnInfo = field(default_factory=AsnInfo)

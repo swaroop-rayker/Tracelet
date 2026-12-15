@@ -96,6 +96,14 @@ edge_preflight() {
             exit 1
         fi
     done
+    # ADR-0038: Caddy serves no main site under this profile, so the address the app
+    # builds its own URLs and CSRF origins from must be the dashboard host.
+    site="$(env_value TRACELET_SITE_ADDRESS)"
+    if [ "$site" != "$(env_value TRACELET_DASHBOARD_HOST)" ]; then
+        red "TRACELET_SITE_ADDRESS ($site) must equal TRACELET_DASHBOARD_HOST under the"
+        red "cloudflare profile: Caddy serves no other site (ADR-0038). Nothing was restarted."
+        exit 1
+    fi
     for f in origin.pem origin.key; do
         if [ ! -s "secrets/cf-origin/$f" ]; then
             red "secrets/cf-origin/$f is missing. Install the Cloudflare Origin CA certificate"
@@ -497,9 +505,9 @@ task_host_check() {
     if systemctl is-active --quiet google-osconfig-agent 2>/dev/null; then
         warn "the OS-config agent is running (stopped by owner decision, ADR-0026)"
     fi
-    if grep -q '^TRACELET_SITE_ADDRESS=.*\.duckdns\.org' .env 2>/dev/null \
-        && [ ! -f /etc/cron.d/tracelet-duckdns ]; then
-        warn "the DuckDNS name is not kept pointed at this VM"
+    # ADR-0038: DuckDNS is retired; its updater and token should be gone.
+    if [ -f /etc/cron.d/tracelet-duckdns ] || sudo -n test -f /etc/tracelet/duckdns.curl 2>/dev/null; then
+        warn "the retired DuckDNS updater or its token is still on this VM"
     fi
     used="$(df -P / | awk 'NR==2 {print $5}' | tr -d '%')"
     [ "${used:-0}" -lt 80 ] || warn "the root disk is ${used}% full"
@@ -525,20 +533,14 @@ task_host_setup() {
     if systemctl list-unit-files google-osconfig-agent.service >/dev/null 2>&1; then
         sudo systemctl disable --now google-osconfig-agent.service 2>/dev/null || true
     fi
-    if grep -q '^TRACELET_SITE_ADDRESS=.*\.duckdns\.org' .env 2>/dev/null; then
-        step "DuckDNS: re-pointed at boot and every five minutes"
-        sudo install -d -m 0700 /etc/tracelet
-        sudo install -d -m 0755 /var/lib/tracelet
-        if ! sudo test -f /etc/tracelet/duckdns.curl; then
-            ylw "  Create /etc/tracelet/duckdns.curl (root, 0600) with one line:"
-            ylw "    url = \"https://www.duckdns.org/update?domains=<name>&token=<token>&ip=\""
-            ylw "  then re-run host-setup."
-        else
-            sudo chmod 0600 /etc/tracelet/duckdns.curl
-            sudo install -m 0644 deploy/host/duckdns-cron /etc/cron.d/tracelet-duckdns
-            sudo sh -c 'curl -fsS --max-time 20 -K /etc/tracelet/duckdns.curl -o /var/lib/tracelet/duckdns.last'
-            echo "  DuckDNS answered: $(cat /var/lib/tracelet/duckdns.last)"
-        fi
+    # ADR-0038: production is reached only through Cloudflare. The DuckDNS updater, its
+    # token and its state file are removed; the name itself is deleted at duckdns.org by
+    # the owner (RUNBOOK §8).
+    if [ -f /etc/cron.d/tracelet-duckdns ] || sudo test -e /etc/tracelet/duckdns.curl \
+        || [ -e /var/lib/tracelet/duckdns.last ]; then
+        step "DuckDNS (retired, ADR-0038): removing the updater and its token"
+        sudo rm -f /etc/cron.d/tracelet-duckdns /etc/tracelet/duckdns.curl \
+            /var/lib/tracelet/duckdns.last
     fi
     task_host_check
 }
@@ -547,7 +549,7 @@ task_host_setup() {
 # .env.example and secrets/ip_key; prints the NAMES of what it made, never a value.
 task_secrets() {
     site="${1:-}"
-    if [ -z "$site" ]; then red "Usage: tl secrets <site address>   e.g. tl secrets tracelet.duckdns.org"; exit 1; fi
+    if [ -z "$site" ]; then red "Usage: tl secrets <site address>   e.g. tl secrets tracelet.soliton.in"; exit 1; fi
     if [ -e .env ] || [ -e secrets/ip_key ]; then
         red ".env or secrets/ip_key already exists. Refusing to overwrite a secret."
         exit 1
@@ -719,6 +721,83 @@ task_restore() {
     grn "Restored and adopted. Next: ./scripts/tl deploy"
 }
 
+# The one-time data reset (ADR-0039, SPEC F12.AC15): a final backup, then every admin, link,
+# visit and log erased in one transaction (db/reset.sql), the old backups removed, and a new
+# owner's enrolment link. Keeps the system tables, every secret and the geo database files.
+# Asks for ERASE typed at a terminal; erases nothing if the backup fails.
+task_reset() {
+    email="${1:-}"
+    if [ -z "$email" ]; then
+        red "Usage: tl reset <new owner email>    (on the VM, as the deploy user)"
+        exit 1
+    fi
+    require_env
+    if [ ! -t 0 ]; then
+        red "tl reset asks for a typed confirmation: run it in a terminal. Nothing was changed."
+        exit 1
+    fi
+    u="${POSTGRES_USER:-tracelet}"; d="${POSTGRES_DB:-tracelet}"
+    psql_q() { $DC exec -T db psql -U "$u" -d "$d" -Atc "$1"; }
+    $DC up -d db >/dev/null
+    task_waitdb
+    counts="$(psql_q "SELECT (SELECT count(*) FROM admins) || ' admins, ' ||
+        (SELECT count(*) FROM links) || ' links, ' || (SELECT count(*) FROM visits) ||
+        ' visits, ' || (SELECT count(*) FROM audit_log) || ' audit rows'")"
+    red "tl reset ERASES all Tracelet data on this host: $counts,"
+    red "and every session, alert, geofence, annotation, saved view, label and backup."
+    echo "  Kept: the geo databases and ASN profiles, the tuning, retention and alert settings,"
+    echo "  .env and every secret, ip_key, the Origin certificate."
+    echo "  A final backup is written first, outside the checkout. Share links stop working."
+    echo "  Afterwards there is one admin: $email, with a one-time enrolment link."
+    printf 'Type ERASE to continue: '
+    read -r answer
+    if [ "$answer" != "ERASE" ]; then
+        red "Not confirmed. Nothing was changed."
+        exit 1
+    fi
+
+    home="$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f6)"
+    out="${home:-$HOME}/tracelet-final-$(date -u +%Y%m%dT%H%M%SZ).dump"
+    step "Final backup: $out"
+    if ! (umask 077; $DC exec -T db pg_dump -U "$u" -d "$d" -Fc > "$out.partial") \
+        || [ ! -s "$out.partial" ] \
+        || ! $DC exec -T db pg_restore -l < "$out.partial" | grep -q 'TABLE DATA public admins'; then
+        rm -f "$out.partial"
+        red "The final backup failed. Nothing was erased."
+        exit 1
+    fi
+    mv "$out.partial" "$out"
+    sha="$(sha256sum "$out" | cut -d' ' -f1)"
+    grn "Written, $(du -h "$out" | cut -f1), SHA-256 $sha"
+
+    step "Stopping the api (Caddy's fallback pages keep redirecting meanwhile)"
+    $DC stop api
+    step "Erasing (one transaction, db/reset.sql)"
+    if ! $DC exec -T db psql -U "$u" -d "$d" -v ON_ERROR_STOP=1 \
+        -v final_backup="$(basename "$out")" -f - < db/reset.sql; then
+        red "The reset failed and was rolled back: nothing was erased. Starting the api again."
+        $DC up -d api
+        exit 1
+    fi
+    step "Removing the old backups (each one holds the erased data)"
+    $DC run --rm --no-deps -T --entrypoint sh cli -c \
+        'find /data/backups -mindepth 1 -maxdepth 1 -type f -print -delete'
+    step "Starting the api"
+    $DC up -d api
+    i=0
+    while [ "$($DC ps --format '{{.Health}}' api 2>/dev/null)" != "healthy" ]; do
+        i=$((i + 1))
+        if [ $i -gt 60 ]; then red "The api did not become healthy within 120 s."; $DC logs --tail=60 api; exit 1; fi
+        sleep 2
+    done
+    step "The new owner"
+    $API_PROD tracelet admin bootstrap --email "$email" --name "${TRACELET_BOOTSTRAP_NAME:-Owner}"
+    grn "Reset complete. Open the link above to enrol."
+    echo "  The final backup is the only copy of the erased data. Copy it off this VM, from the PC:"
+    echo "    gcloud compute scp $(hostname):$out . --zone <zone>"
+    echo "  then delete it here:  rm $out"
+}
+
 # Security headers and CSP against a deployed URL, three browser engines (qa/live_check.py).
 # No sign-in, no visit. On a machine that re-signs HTTPS (a local root in api/certs/), the
 # browsers must ignore certificate errors, and the report says the certificate was not
@@ -773,6 +852,8 @@ tl — Tracelet task runner
   host-check        on the VM: check the host baseline, read-only
   deploy            on the VM: pull this commit's images, migrate, start
   restore FILE      a downloaded backup into a new, empty database, before deploy (ADR-0030)
+  reset EMAIL       on the VM: final backup, ERASE every admin, link, visit and log, then
+                    a new owner EMAIL (ADR-0039; asks for ERASE typed)
   live-check URL    headers and CSP against a deployed URL, three engines
   loadtest URL SLUG [burst|stress|limits]  the M9 load test, from a workstation (ADR-0027)
   tunnel-stop stop it
@@ -811,6 +892,7 @@ case "$cmd" in
     host-check)    task_host_check ;;
     deploy)        task_deploy ;;
     restore)       task_restore "$@" ;;
+    reset)         task_reset "$@" ;;
     live-check)    task_live_check "$@" ;;
     loadtest)      task_loadtest "$@" ;;
     waitdb)        task_waitdb ;;

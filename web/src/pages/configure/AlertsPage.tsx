@@ -267,6 +267,8 @@ function QuietHoursCard({
           />
           <Select
             label="Time zone"
+            hideLabel={false}
+            block
             value={timezone}
             options={zones(saved.timezone, me.timezone)}
             onChange={setTimezone}

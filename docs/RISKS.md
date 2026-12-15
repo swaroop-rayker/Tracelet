@@ -5,7 +5,7 @@ Severity is `impact × likelihood` at the time of writing, reassessed after each
 
 | ID | Risk | Severity | Status |
 |---|---|---|---|
-| R1 | `CF-Ray` colo to metro mapping may be unstable for India | Medium | Open, spike in M3 |
+| R1 | `CF-Ray` colo to metro mapping may be unstable for India | Medium | Partly measured 2026-12-15: Indian ISPs routed to SIN; S8 now counts only in the visitor's country (ADR-0040) |
 | R2 | External geo APIs: undocumented limits, ToS, breakage | Medium | Open, mitigated by design |
 | R3 | **rDNS city-code coverage may be too low to carry the accuracy plan** | **High** | **Spike A run 2026-09-29: 2.0 %. F4.AC13 amended (SPEC §11 row 9); M3 unblocked** |
 | R4 | Geo-database update memory spike could OOM the box | Medium | Open, mitigated by design |
@@ -35,7 +35,7 @@ Severity is `impact × likelihood` at the time of writing, reassessed after each
 | R28 | The real-data accuracy gate is only as current as its last export | Low | Accepted, mitigated: export ends a labelling session (ADR-0024) |
 | R29 | The development tunnel trust could reach production, or trust too much | Medium | Mitigated: refused outside development, a private /29 only, warned at startup (ADR-0025) |
 | R30 | **Client enrichment is unreliable on Indian mobile data to a US-hosted origin** | **Medium** | **Measured 2026-10-11; partly mitigated (ADR-0031, ADR-0032); M9.1's Cloudflare edge is the remedy** |
-| R31 | The Cloudflare hosts can be reached directly at the origin, bypassing Cloudflare's WAF | Low | Mitigated: non-Cloudflare peers get a 404 on those names (ADR-0033); Authenticated Origin Pulls is the next step |
+| R31 | The Cloudflare hosts can be reached directly at the origin, bypassing Cloudflare's WAF | Low | Mitigated twice: the GCP firewall admits Cloudflare's ranges only (ADR-0038), and Caddy answers any other peer with a 404 (ADR-0033); Authenticated Origin Pulls is the next step |
 | R32 | The VM's address is ephemeral; Cloudflare's DNS records do not follow it | Low | Accepted 2026-12-15: reboot, never stop and start; fix the two records by hand if it happens (RUNBOOK §8a) |
 | R33 | Email depends on one free provider (Brevo, 300 a day) and an API key on the VM | Low | Accepted: Telegram stays as the other channel; failures are recorded and shown (ADR-0035) |
 
@@ -212,7 +212,12 @@ city assertion. Its main job is **corroboration** — allowing suppression rule 
 down — not primary city derivation. Weight and mapping live in versioned config.
 
 **Spike, during M3.** Collect colo values from the owner devices across ISPs and over time,
-and measure assignment stability. **Result:** _not yet run._
+and measure assignment stability. **Result:** _not run in M3._ **First data point,
+2026-12-15:** the owner's PC in India, through `soliton.in` on Cloudflare's free plan, is
+served from **SIN** (`/cdn-cgi/trace`: `colo=SIN`, `loc=IN`). S8 had voted Singapore, SG for
+such visits. Since engine m3.5 (ADR-0040) S8 produces nothing when the colo's country differs
+from `CF-IPCountry`. Still open: how often Indian mobile carriers land on an Indian colo, and
+how far an Indian colo is from the visitor's city.
 
 ---
 
@@ -366,9 +371,10 @@ daily allowance. The key never appears in a log or an error.
 ## R32 — The VM's address is ephemeral; Cloudflare's DNS does not follow it · LOW (accepted)
 
 **Risk.** The e2-micro's external address changes when the VM is stopped and started
-(RUNBOOK §8). DuckDNS re-points itself every five minutes; the `go.soliton.in` and
-`tracelet.soliton.in` records in Cloudflare do not, so after a restart every link on the
-link host fails (Cloudflare 522/521) until the records are edited.
+(RUNBOOK §8a, the restart rule). The `go.soliton.in` and `tracelet.soliton.in` records in
+Cloudflare do not follow it, so after a stop and start every link and the dashboard fail
+(Cloudflare 522/521) until the records are edited. Since ADR-0038 there is no DuckDNS name to
+fall back on: SSH is the only other way in.
 
 **Decision (owner, 2026-12-15): accepted, handled by hand, at no cost.** The address changes
 only on a stop and start, which is rare; a reboot and live migration keep it. So the VM is
@@ -386,7 +392,10 @@ skipping Cloudflare's DDoS absorption and WAF. They cannot spoof an address -- t
 believes `CF-Connecting-IP` only from a verified Cloudflare peer (F13.AC6) -- but they can
 load the origin directly.
 
-**Mitigation.** Both Cloudflare hosts answer a non-Cloudflare peer with a 404 (ADR-0033).
+**Mitigation.** Since 2026-12-15 (ADR-0038) the GCP firewall admits `tcp:443` from
+Cloudflare's IPv4 ranges only and port 80 not at all, so the origin's address answers nobody
+else (RUNBOOK §8). Behind that, both Cloudflare hosts answer a non-Cloudflare peer with a 404
+(ADR-0033). What remains: another Cloudflare customer's traffic also comes from those ranges.
 **Next step:** Cloudflare's Authenticated Origin Pulls (mTLS) plus `client_auth` in Caddy,
 switched on at the zone first -- enabling it on the origin first brings Error 525 back.
 

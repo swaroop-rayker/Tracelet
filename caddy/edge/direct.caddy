@@ -1,7 +1,16 @@
 # ---------------------------------------------------------------------------
-# Edge profile `direct` (the default): no hosts beyond TRACELET_SITE_ADDRESS.
+# Edge profile `direct` (the default): one site, TRACELET_SITE_ADDRESS, serving the
+# whole application (ADR-0012, F13.AC5).
+#
+#   TRACELET_SITE_ADDRESS=localhost              → development, Caddy's internal CA
+#   TRACELET_SITE_ADDRESS=tracelet.example.com   → a purchased domain, Let's Encrypt
 #
 # Imported by the Caddyfile as /etc/caddy/edge/{$TRACELET_EDGE_PROFILE}.caddy
-# (ADR-0033). Development, CI and a deployment on the free subdomain alone use this,
-# so none of them needs the Cloudflare Origin certificate.
+# (ADR-0033). Development and CI use this, so neither needs the Cloudflare Origin
+# certificate. Production uses `cloudflare`, which has no such site (ADR-0038): the
+# origin answers only the two Cloudflare-proxied hosts.
 # ---------------------------------------------------------------------------
+
+{$TRACELET_SITE_ADDRESS:localhost} {
+	import full_app
+}

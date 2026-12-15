@@ -606,6 +606,8 @@ function LinkDialog({
         <div className="form-grid">
           <Select
             label="Alert when inside a geofence"
+            hideLabel={false}
+            block
             value={inside}
             onChange={(v) => {
               setInside(v as Priority);
@@ -614,6 +616,8 @@ function LinkDialog({
           />
           <Select
             label="Alert when outside"
+            hideLabel={false}
+            block
             value={outside}
             onChange={(v) => {
               setOutside(v as Priority);
@@ -622,6 +626,8 @@ function LinkDialog({
           />
           <Select
             label="Alert when not confirmed"
+            hideLabel={false}
+            block
             value={undetermined}
             onChange={(v) => {
               setUndetermined(v as Priority);
@@ -629,6 +635,10 @@ function LinkDialog({
             options={PRIORITIES}
           />
         </div>
+        <p className="field__hint">
+          High alerts at once, even in quiet hours. Normal waits for quiet hours to end. Silent
+          records the visit without an alert.
+        </p>
         {error !== null && error.fields.length === 0 && <ErrorNotice error={error} />}
       </div>
     </Dialog>

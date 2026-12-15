@@ -31,7 +31,7 @@ then open the PR (CLAUDE.md section 2).
 | M8 | Accuracy hardening and ground truth | M | **[x] done** — merged to `main` 2026-10-09 (#13); 5 of 7 items, S10 not applicable; **carried forward as ongoing labelling** (no code left): 30+ labels across the networks (8 so far, Hubballi: Jio mobile, Airtel Wi-Fi, two with a VPN) and per-source down-weighting, which waits for those labels; F4.AC13 amended as interim targets until about 30 labels (SPEC §11 row 32); accuracy by replay (ADR-0024), development tunnel trust (ADR-0025, row 31); the real-label CI gate passes; CSP 0 in three engines; bugs E76–E77 |
 | M9 | Production hardening and deploy | M | **[x] done** — on the free subdomain (SPEC §11 row 33); every item ticked: load test and drills on the e2-micro, live CSP in three engines, the restore drill (production wiped and rebuilt from a download and the owner's note, every `ip_enc` readable), SC1 walked on production, SC2 from a fresh clone, SC4; ADRs 0026–0032, SPEC rows 35–38, bugs E78–E89, `docs/RUNBOOK.md`; residual R30; "Processing…" for visits not yet inferred; "Manage saved views" in the sidebar. Production runs `4508ed862036` |
 | M9.1 | Purchased domain behind Cloudflare (SPEC §11 row 33) | S | [~] — `soliton.in` bought; split hosts built and checked locally (ADR-0033, M9.2); the real-edge checks wait for the deploy |
-| M9.2 | Split hosts, capture handoff v2, email channel, automated traffic (owner-requested 2026-12-15; SPEC §11 rows 41–45; ADR-0033–0037) | L | [~] — built and tested locally; deploy and the security audit to come |
+| M9.2 | Split hosts, capture handoff v2, email channel, automated traffic, Cloudflare-only origin, reset (owner-requested 2026-12-15; SPEC §11 rows 41–47; ADR-0033–0039) | L | [~] — built and tested locally; deploy and the security audit to come |
 
 **Spikes (run during M0/M1, before the milestones that depend on them):**
 
@@ -1288,7 +1288,7 @@ and `tracelet.soliton.in` behind Cloudflare and end Error 525; stop losing the c
 Instagram's in-app browser and show what the request says when it is lost; email as a second
 account channel with verified addresses; automated traffic in its own section of Visits.
 **F/AC-IDs:** F13.AC9, F2.AC4, F2.AC8, F3.AC8, F8.AC1, F8.AC7, F8.AC17–AC21, F9.AC28, C6
-**ADRs:** 0033, 0034, 0035, 0036, 0037
+**ADRs:** 0033, 0034, 0035, 0036, 0037, 0038, 0039
 
 **Done checklist**
 - [x] ADRs 0033–0037 written before the code; SPEC §11 rows 41–45
@@ -1307,7 +1307,14 @@ account channel with verified addresses; automated traffic in its own section of
 - [x] Unit, integration and vitest suites green; docs reconciled
 - [x] Local end-to-end: the `cloudflare` profile with a self-signed stand-in, `curl --resolve`
       against both hosts, the capture page in a browser posting `POST /r` before leaving
-- [ ] Deploy (RUNBOOK §8a, §8b): the Origin CA certificate, `.env`, Cloudflare settings, Brevo
+- [x] Deploy (RUNBOOK §8a, §8b): the Origin CA certificate, `.env`, Cloudflare settings, Brevo
+      (2026-12-15, `97953548c64d`; Full (strict), sign-in, a Brevo send from `soliton.in`)
+- [x] ADR-0038 and ADR-0039 before the code; SPEC §11 rows 46–47
+- [ ] Cloudflare only (ADR-0038): no main site under `cloudflare`, site address = dashboard
+      host, DuckDNS updater removed, GCP firewall to Cloudflare's ranges (RUNBOOK §8)
+- [ ] `tl reset` (ADR-0039) run once on the VM, the final backup copied off the VM
+- [x] S8 stands down when routed abroad (ADR-0040, engine m3.5; SPEC §11 row 48)
+- [x] Link dialog: the three alert priorities and the alert time zone show their labels
 - [ ] The real edge: M9.1's checklist, and the enriched share on Indian mobile data (R30)
 - [ ] The security audit the owner asked for, before launch
 
