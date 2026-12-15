@@ -5,12 +5,17 @@
 # baseline security headers, serves the built SPA as static files, and proxies
 # the API and capture surfaces to the app.
 #
-# One variable selects the deployment mode (ADR-0012, F13.AC5):
+# The main site (ADR-0012, F13.AC5) serves the whole application:
 #   TRACELET_SITE_ADDRESS=localhost              → dev, Caddy internal CA
 #   TRACELET_SITE_ADDRESS=tracelet.example.com   → purchased domain, Let's Encrypt
 #   TRACELET_SITE_ADDRESS=tracelet.duckdns.org   → free subdomain, DEGRADED MODE
+#
+# The edge profile adds hosts (ADR-0033), from caddy/edge/<profile>.caddy:
+#   TRACELET_EDGE_PROFILE=direct      → nothing more (the default)
+#   TRACELET_EDGE_PROFILE=cloudflare  → TRACELET_LINK_HOST (capture only) and
+#                                       TRACELET_DASHBOARD_HOST (everything), both
+#                                       behind Cloudflare with the Origin CA certificate
 # ---------------------------------------------------------------------------
-
 {
 	# No `email` directive, deliberately. Caddy's {$VAR:default} substitutes only
 	# when the variable is UNSET, not when it is set-but-empty -- and compose always
@@ -29,9 +34,18 @@
 	admin 127.0.0.1:2019
 
 	servers {
-		# Do not trust any client-supplied forwarding header. The real peer is
-		# passed to the app explicitly as X-Tracelet-Peer-IP below.
-		trusted_proxies static private_ranges
+		# Caddy's own idea of the client -- {client_ip}, which the access log below
+		# records -- is restored from CF-Connecting-IP only when the TCP peer is a
+		# Cloudflare edge (ADR-0033), or a private address: the Docker gateway on the
+		# VM, and the development tunnel (ADR-0025). Any other peer is the client.
+		#
+		# This does NOT decide what the application believes. Caddy passes the real peer
+		# as X-Tracelet-Peer-IP below, and the app checks it against the same ranges
+		# before believing any Cloudflare header (F13.AC6, net.py). The list must equal
+		# net.CLOUDFLARE_RANGES; tests/unit/test_caddyfile.py fails when it does not.
+		# Published at https://www.cloudflare.com/ips-v4 and /ips-v6.
+		trusted_proxies static private_ranges 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+		client_ip_headers CF-Connecting-IP X-Forwarded-For
 
 		# --- Layer 1 limits (ADR-0010, F11.AC1) ---------------------------------
 		# read_header is the slow-loris defence: a client that trickles headers
@@ -53,20 +67,20 @@
 # site's `header` directive to `handle_errors` responses, and the fallback pages served
 # there (ADR-0029) are responses like any other.
 (security_headers) {
-header {
-	Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-	X-Content-Type-Options "nosniff"
-	Referrer-Policy "strict-origin-when-cross-origin"
-	Cross-Origin-Opener-Policy "same-origin"
-	X-Frame-Options "DENY"
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Cross-Origin-Opener-Policy "same-origin"
+		X-Frame-Options "DENY"
 
-	# geolocation=(self) is deliberate and load-bearing: F4.AC1 reads the
-	# visitor's location on the capture page where they have already
-	# granted it. A restrictive value here would silently disable it.
-	Permissions-Policy "geolocation=(self), camera=(), microphone=(), payment=(), usb=(), magnetometer=(), gyroscope=()"
+		# geolocation=(self) is deliberate and load-bearing: F4.AC1 reads the
+		# visitor's location on the capture page where they have already
+		# granted it. A restrictive value here would silently disable it.
+		Permissions-Policy "geolocation=(self), camera=(), microphone=(), payment=(), usb=(), magnetometer=(), gyroscope=()"
 
-	-Server
-}
+		-Server
+	}
 }
 
 # The api upstream, shared by the capture handler and the rest of the app (ADR-0029).
@@ -81,6 +95,11 @@ header {
 		# may be trusted: only when this address is a verified Cloudflare
 		# range (F13.AC6). Because Caddy sets it from {remote_host} rather
 		# than copying a request header, it cannot be forged.
+		#
+		# Every other request header -- CF-Connecting-IP, CF-Ray, CF-IPCountry,
+		# cf-ipcity, cf-region, cf-region-code, cf-timezone, cf-iplatitude,
+		# cf-iplongitude -- passes through untouched; what the app keeps of them is
+		# ADR-0034's business.
 		header_up X-Tracelet-Peer-IP {remote_host}
 
 		# The client's own protocol and TLS version (F3.AC1). The application
@@ -103,7 +122,89 @@ header {
 	}
 }
 
-{$TRACELET_SITE_ADDRESS:localhost} {
+# --- When the api cannot answer a capture (ADR-0029) ---------------------------
+# Upstream failures only (refused, timed out): a 503 the api itself returns is a
+# response, not an error, and passes through untouched. The pages live in the
+# `fallback` volume, written by the api: one per live link, each a meta refresh to a
+# destination an admin stored, so nothing here comes from the request but the slug,
+# and the slug names a file only through the app's own pattern. Not recorded: Caddy
+# has no database. Its access log still shows each one.
+(fallback_pages) {
+	handle_errors 502 503 504 {
+		import security_headers
+		@fallback_slug path_regexp fb ^/r/([a-z0-9-]{4,32})/?$
+		@fallback_bare path /r /r/
+		@fallback_other path /r/*
+		handle @fallback_slug {
+			root * /srv/fallback
+			header Content-Security-Policy "default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			header Cache-Control "no-store"
+			try_files /{re.fb.1}.html /_unavailable.html
+			file_server {
+				status 503
+			}
+		}
+		handle @fallback_bare {
+			root * /srv/fallback
+			header Content-Security-Policy "default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			header Cache-Control "no-store"
+			try_files /_default.html /_unavailable.html
+			file_server {
+				status 503
+			}
+		}
+		handle @fallback_other {
+			root * /srv/fallback
+			header Content-Security-Policy "default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			header Cache-Control "no-store"
+			rewrite * /_unavailable.html
+			file_server {
+				status 503
+			}
+		}
+	}
+}
+
+# The edge access log must not hold what the database refuses to store
+# (F12.AC13, CLAUDE.md invariant 4). By default Caddy writes the visitor's full
+# address as remote_ip and client_ip, and every request header verbatim --
+# X-Forwarded-For, CF-Connecting-IP, a Referer that can carry an address. It
+# already redacts Cookie, Authorization and Set-Cookie.
+#
+#  * client_ip -- the visitor, restored from CF-Connecting-IP behind Cloudflare --
+#    is masked to /24 and /48, the same network prefix the database keeps as
+#    durable (RW-3), so the log stays useful for spotting abuse by network;
+#  * remote_ip is deleted (ADR-0033): behind Cloudflare it is an edge address, on
+#    the VM's own checks the Docker gateway, and for a direct visitor it equals
+#    client_ip. Never the visitor's network, so never worth a column;
+#  * request headers are dropped entirely. The application stores the header
+#    set, sanitised, where the privacy rules are enforced and tested; a second,
+#    unsanitised copy at the edge would only be a second place to leak from;
+#  * X-Csrf-Token is dropped from responses. Caddy does not know it is a secret.
+#
+# Found in M2 while checking the "no plaintext IP in logs" done-check
+# (docs/ERRORS.md E26).
+(access_log) {
+	log {
+		output stdout
+		format filter {
+			wrap json
+			fields {
+				request>remote_ip delete
+				request>client_ip ip_mask {
+					ipv4 24
+					ipv6 48
+				}
+				request>headers delete
+				resp_headers>X-Csrf-Token delete
+			}
+		}
+	}
+}
+
+# The whole application: dashboard, admin API and capture. The main site and the
+# dashboard host (ADR-0033) both serve it.
+(full_app) {
 	encode zstd gzip
 
 	# --- Baseline security headers, every response (F13.AC1, F13.AC2) -------
@@ -138,46 +239,17 @@ header {
 		import to_api 10s
 	}
 
-	# --- When the api cannot answer a capture (ADR-0029) ---------------------------
-	# Upstream failures only (refused, timed out): a 503 the api itself returns is a
-	# response, not an error, and passes through untouched. The pages live in the
-	# `fallback` volume, written by the api: one per live link, each a meta refresh to a
-	# destination an admin stored, so nothing here comes from the request but the slug,
-	# and the slug names a file only through the app's own pattern. Not recorded: Caddy
-	# has no database. Its access log still shows each one.
-	handle_errors 502 503 504 {
-		import security_headers
-		@fallback_slug path_regexp fb ^/r/([a-z0-9-]{4,32})/?$
-		@fallback_bare path /r /r/
-		@fallback_other path /r/*
-		handle @fallback_slug {
-			root * /srv/fallback
-			header Content-Security-Policy "default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-			header Cache-Control "no-store"
-			try_files /{re.fb.1}.html /_unavailable.html
-			file_server {
-				status 503
-			}
-		}
-		handle @fallback_bare {
-			root * /srv/fallback
-			header Content-Security-Policy "default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-			header Cache-Control "no-store"
-			try_files /_default.html /_unavailable.html
-			file_server {
-				status 503
-			}
-		}
-		handle @fallback_other {
-			root * /srv/fallback
-			header Content-Security-Policy "default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-			header Cache-Control "no-store"
-			rewrite * /_unavailable.html
-			file_server {
-				status 503
-			}
-		}
+	# Nothing on this site is for a search engine: the dashboard is private and a capture
+	# page says noindex itself. Without this, /robots.txt would be the SPA's index.html.
+	handle /robots.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		header Cache-Control "public, max-age=86400"
+		respond "User-agent: *
+Disallow: /
+" 200
 	}
+
+	import fallback_pages
 
 	# --- Single-page application --------------------------------------------
 	handle {
@@ -189,6 +261,8 @@ header {
 		# Everything is 'self', the Geography map included: it draws self-hosted
 		# outlines and no third-party tiles (ADR-0017).
 		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		# The dashboard is never indexed or archived, whatever a crawler makes of robots.txt.
+		header X-Robots-Tag "noindex, nofollow, noarchive"
 
 		root * /srv
 		try_files {path} /index.html
@@ -208,38 +282,55 @@ header {
 		header @geo Cache-Control "public, max-age=86400"
 	}
 
-	# The edge access log must not hold what the database refuses to store
-	# (F12.AC13, CLAUDE.md invariant 4). By default Caddy writes the visitor's full
-	# address as remote_ip and client_ip, and every request header verbatim --
-	# X-Forwarded-For, CF-Connecting-IP, a Referer that can carry an address. It
-	# already redacts Cookie, Authorization and Set-Cookie.
-	#
-	#  * addresses are masked to /24 and /48 -- the same network prefix the
-	#    database keeps as durable (RW-3), so the log stays useful for spotting
-	#    abuse by network;
-	#  * request headers are dropped entirely. The application stores the header
-	#    set, sanitised, where the privacy rules are enforced and tested; a second,
-	#    unsanitised copy at the edge would only be a second place to leak from;
-	#  * X-Csrf-Token is dropped from responses. Caddy does not know it is a secret.
-	#
-	# Found in M2 while checking the "no plaintext IP in logs" done-check
-	# (docs/ERRORS.md E26).
-	log {
-		output stdout
-		format filter {
-			wrap json
-			fields {
-				request>remote_ip ip_mask {
-					ipv4 24
-					ipv6 48
-				}
-				request>client_ip ip_mask {
-					ipv4 24
-					ipv6 48
-				}
-				request>headers delete
-				resp_headers>X-Csrf-Token delete
-			}
-		}
-	}
+	import access_log
 }
+
+# The public capture surface and nothing else (ADR-0033): the link host. A link opened
+# in an in-app browser must not be one tap from the dashboard, so the SPA, /api/* and
+# every other path are a plain 404 that names nothing -- not a redirect to the
+# dashboard, which would say where it lives. The application refuses them on this host
+# too (main.HostGate), should this routing ever be wrong.
+(capture_only) {
+	encode zstd gzip
+	import security_headers
+	request_body {
+		max_size 64KB
+	}
+
+	# The capture page, its POST /r, the no-script marker and the honeypot (ADR-0034).
+	@capture path /r /r/*
+	handle @capture {
+		import to_api 3s
+	}
+
+	@public path /privacy
+	handle @public {
+		import to_api 10s
+	}
+
+	handle /robots.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		header Cache-Control "public, max-age=86400"
+		respond "User-agent: *
+Disallow: /
+" 200
+	}
+
+	import fallback_pages
+
+	handle {
+		header Content-Security-Policy "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+		header Cache-Control "no-store"
+		header X-Robots-Tag "noindex, nofollow"
+		respond "Not found" 404
+	}
+
+	import access_log
+}
+
+{$TRACELET_SITE_ADDRESS:localhost} {
+	import full_app
+}
+
+# The edge profile's extra hosts (ADR-0033). `direct` adds none.
+import /etc/caddy/edge/{$TRACELET_EDGE_PROFILE:direct}.caddy

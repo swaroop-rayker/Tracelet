@@ -79,8 +79,9 @@ could not see it (docs/ERRORS.md E13).
 |---|---|
 | `admin_role` | `owner`, `analyst` |
 | `admin_status` | `pending_enrollment`, `active`, `disabled` |
-| `auth_challenge_kind` | `mfa`, `totp_confirm`, `chat_verify` — added in M1, see section 3.7 |
+| `auth_challenge_kind` | `mfa`, `totp_confirm`, `chat_verify` — added in M1, see section 3.7; `email_verify` since migration 0020 (ADR-0035) |
 | `visit_stage` | `server`, `enriched`, `server_only`, `rate_limited` |
+| `capture_mode` | `client_js`, `server_fallback`, `js_blocked` — migration 0019 (ADR-0034) |
 | `classification` | `human`, `bot`, `crawler`, `datacenter`, `spam`, `spoofed`, `unknown` |
 | `consent_state` | `granted`, `denied`, `unavailable`, `not_asked`, `blocked_by_webview` |
 | `connection_class` | `broadband`, `mobile`, `datacenter`, `vpn_suspected`, `tor`, `business`, `unknown` |
@@ -126,6 +127,16 @@ could not see it (docs/ERRORS.md E13).
 | `failed_login_count` | `integer` | |
 | `locked_until` | `timestamptz` NULL | |
 | `created_at`, `updated_at` | `timestamptz` | |
+
+**Added in migration 0020 (ADR-0035):**
+
+| Column | Type | Notes |
+|---|---|---|
+| `email_verified_at` | `timestamptz` NULL | Set only by a verification link sent to the address (an `email_verify` challenge), or by enrolling from an emailed invitation |
+| `email_bounced_at` | `timestamptz` NULL | The provider reported a hard bounce, an invalid address or a block. `CHECK bounced_is_not_verified`: never both |
+| `email_bounce_reason` | `text` NULL | The provider's status and reason, at most 300 characters |
+| `recovery_channel` | `text` | `telegram` (default) or `email` (`CHECK recovery_channel_known`): where reset links and sign-in alerts go; only a verified channel can be chosen |
+| `signin_alerts` | `boolean` | Default `false` |
 
 **Indexes:** `UNIQUE(email)`; partial index on `status` where `status='active'`.
 
@@ -271,7 +282,7 @@ for `rate_limit_buckets`.
 | Column | Type | Notes |
 |---|---|---|
 | `id` | `bigserial` PK | |
-| `kind` | `auth_challenge_kind` | `mfa`, `totp_confirm`, `chat_verify` |
+| `kind` | `auth_challenge_kind` | `mfa`, `totp_confirm`, `chat_verify`, `email_verify` (payload `{email}`: the address the link was sent to; a link is refused once the account's address differs; 24 hours, or the invitation's lifetime) |
 | `admin_id` | `uuid` FK cascade | |
 | `token_hash` | `bytea` | SHA-256 of a 256-bit token. For `chat_verify` the "token" is the admin id, because the secret is the six-digit code in `payload` |
 | `payload` | `jsonb` | Kind-specific extras: the proposed `chat_id` and the numeric code for `chat_verify`. Never a credential that must survive a leak |
@@ -298,6 +309,28 @@ codes), `chat_verify` 10 minutes.
 One table with a `kind` discriminator rather than three, because all three have the same
 shape and lifecycle. The enrolment and reset tokens stay separate (sections 3.3, 3.4)
 because *their* lifetimes and delivery paths genuinely differ.
+
+### 3.8 `email_messages` -- added in migration 0020 (ADR-0035)
+
+One row per message sent by email, for the delivery check. Never a body, never a token.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `bigint` identity PK | |
+| `admin_id` | `uuid` NULL | FK `admins` ON DELETE SET NULL |
+| `purpose` | `text` | `verify`, `invite`, `reset`, `signin_alert`, `test` (CHECK) |
+| `recipient` | `citext` | |
+| `provider` | `text` | `brevo` or `file` (development) |
+| `provider_message_id` | `text` NULL | Brevo's `messageId` |
+| `status` | `text` | `sent`, `delivered`, `deferred`, `bounced`, `blocked`, `invalid`, `failed`, `unknown` (CHECK) |
+| `detail` | `text` NULL | The failure, or the provider's reason |
+| `sent_at`, `checked_at` | `timestamptz` | |
+
+**Indexes:** partial `(sent_at)` where `status IN ('sent','deferred')` -- the delivery check's
+queue; `(admin_id, sent_at)`. **Lifecycle:** the `email_status` job asks Brevo about messages
+younger than 48 hours that are not final, at most every 10 minutes each; an undeliverable one
+sets the admin's `email_bounced_at` and clears `email_verified_at`; rows past 30 days are
+deleted by the same job.
 
 ---
 
@@ -427,6 +460,15 @@ smallint CHECK 0..100`, `agreement_score numeric(4,3)`, `conflict_score numeric(
 `honeypot_tripped boolean`, `header_order_hash bytea` (**always `NULL` — see below**),
 `http_version text`, `tls_version text NULL`, `classifier_version text`,
 `request_headers jsonb NULL` (**added in M2**, see below),
+`server_hints jsonb NULL` and `capture_mode capture_mode NULL` (**added in migration 0019**,
+ADR-0034): what the request itself said about the device -- in-app-browser tokens, a WebView's
+model, `Accept-Language`, Client Hints (and the follow-up POST's, under `ch_followup`), and from a
+verified Cloudflare edge `cf-timezone`, `cf-ipcity`, `cf-region`, `cf-region-code` (never
+coordinates) -- each value with its source under `sources`; and how the visit was enriched.
+`CHECK capture_mode_matches_stage`: `client_js` only with `enriched`, `server_fallback` and
+`js_blocked` only with `server_only`; `NULL` legal for any stage. Hints never fill a client column
+and are never read by the classifier or the inference engine. Existing finalised visits were
+backfilled from their stage.
 `client_probes jsonb NULL` (**added in M4**, migration 0006: the capture page's headless
 probes as reported — `webdriver`, `chromeObject`, `pluginCount`, `mimeTypeCount`,
 `fontCount`, `outerWidth`, `permissionsAnomaly`, `cdpArtefacts`; an unreported probe is

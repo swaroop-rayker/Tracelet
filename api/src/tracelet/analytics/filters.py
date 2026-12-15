@@ -23,12 +23,14 @@ from __future__ import annotations
 import binascii
 import dataclasses
 import datetime as dt
+import enum
 import uuid
 import zoneinfo
-from typing import Annotated
+from typing import Annotated, Final
 
 from fastapi import Query
-from sqlalchemy import ColumnElement, and_, any_, or_, select
+from sqlalchemy import ColumnElement, and_, any_, func, not_, or_, select
+from sqlalchemy.orm import aliased
 
 from tracelet.analytics import projection
 from tracelet.capture.models import (
@@ -54,6 +56,51 @@ AUTOMATED: frozenset[Classification] = frozenset(
     }
 )
 
+
+class Audience(enum.StrEnum):
+    """The Visits page's two sections (ADR-0037). Raw-only, like every field no rollup is
+    keyed on."""
+
+    # Every classification but the automated ones, plus people behind a VPN.
+    PEOPLE = "people"
+    # Crawlers (AI agents included), bots, spam, spoofed and datacenter -- minus people
+    # behind a VPN.
+    AUTOMATED = "automated"
+
+
+# ADR-0037: a VPN-linked person scores within the classifier's human ceilings -- the
+# defaults of `human_max_bot` and `human_max_spoof` (classify/config.py).
+VPN_PERSON_MAX_BOT: Final = 25
+VPN_PERSON_MAX_SPOOF: Final = 25
+
+
+def vpn_person() -> ColumnElement[bool]:
+    """A ``datacenter`` visit whose device was classified ``human`` on another visit.
+
+    ``fingerprint_id`` excludes the network (ADR-0006), so a phone that visited from its
+    carrier yesterday and through a VPN today carries one value on both. Decided at read
+    time by an ``EXISTS`` on the ``(fingerprint_id, occurred_at)`` index -- before or after,
+    never stale. Never NULL: every operand is either NOT NULL or coalesced.
+    """
+    other = aliased(Visit)
+    seen_as_person = (
+        select(other.id)
+        .where(
+            other.fingerprint_id == Visit.fingerprint_id,
+            other.classification == Classification.HUMAN,
+            other.id != Visit.id,
+        )
+        .exists()
+    )
+    return and_(
+        Visit.classification == Classification.DATACENTER,
+        Visit.fingerprint_id.is_not(None),
+        func.coalesce(Visit.bot_score, 0) <= VPN_PERSON_MAX_BOT,
+        func.coalesce(Visit.spoof_score, 0) <= VPN_PERSON_MAX_SPOOF,
+        seen_as_person,
+    )
+
+
 # The default analytics window when the caller gives none: the last 30 local days,
 # today included.
 DEFAULT_DAYS = 30
@@ -71,6 +118,9 @@ class VisitFilter:
     stage: tuple[VisitStage, ...] = ()
     classification: tuple[Classification, ...] = ()
     include_automated: bool = False
+    # ADR-0037. When set it replaces include_automated; an explicit classification still
+    # narrows it.
+    audience: Audience | None = None
     country_code: str | None = None
     admin1: str | None = None
     city: str | None = None
@@ -112,13 +162,14 @@ class VisitFilter:
         """The classification set to keep, or ``None`` for "all of them"."""
         if self.classification:
             return self.classification
-        if self.include_automated:
+        if self.include_automated or self.audience is not None:
+            # An audience decides with its own clause (visit_clauses), VPN people included.
             return None
         return tuple(c for c in Classification if c not in AUTOMATED)
 
     def without_classification(self) -> VisitFilter:
         """The same filter over every classification -- for the human and bot shares."""
-        return dataclasses.replace(self, classification=(), include_automated=True)
+        return dataclasses.replace(self, classification=(), include_automated=True, audience=None)
 
 
 # Fields each rollup table can filter on (ADR-0016). Everything else is raw-only.
@@ -151,6 +202,10 @@ def visit_clauses(f: VisitFilter) -> list[ColumnElement[bool]]:
     kept = f.classifications()
     if kept is not None:
         clauses.append(Visit.classification.in_(kept))
+    if f.audience is Audience.PEOPLE:
+        clauses.append(or_(Visit.classification.not_in(list(AUTOMATED)), vpn_person()))
+    elif f.audience is Audience.AUTOMATED:
+        clauses.append(and_(Visit.classification.in_(list(AUTOMATED)), not_(vpn_person())))
     # Location filters match the best-guess location, as the breakdowns count it
     # (ADR-0018): clicking a city in a chart selects exactly the visits it counted.
     if f.country_code is not None:
@@ -304,6 +359,7 @@ def visit_filter(
     stage: Annotated[list[VisitStage] | None, Query()] = None,
     classification: Annotated[list[Classification] | None, Query()] = None,
     include_automated: Annotated[bool, Query()] = False,
+    audience: Annotated[Audience | None, Query()] = None,
     country_code: Annotated[str | None, Query(min_length=2, max_length=2)] = None,
     admin1: Annotated[str | None, Query(max_length=120)] = None,
     city: Annotated[str | None, Query(max_length=120)] = None,
@@ -332,6 +388,7 @@ def visit_filter(
         stage=tuple(stage or ()),
         classification=tuple(classification or ()),
         include_automated=include_automated,
+        audience=audience,
         country_code=country_code.upper() if country_code else None,
         admin1=admin1,
         city=city,

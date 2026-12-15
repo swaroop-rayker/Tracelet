@@ -36,10 +36,11 @@ from sqlalchemy import func, literal, literal_column, select, text, update
 from sqlalchemy.dialects import postgresql as pg
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tracelet.capture import carrier, fallback_pages, overload, useragent
+from tracelet.capture import carrier, fallback_pages, hints, overload, useragent
 from tracelet.capture import nonce as nonces
 from tracelet.capture import signals as sig
 from tracelet.capture.models import (
+    CaptureMode,
     Classification,
     ConsentState,
     Link,
@@ -302,12 +303,16 @@ def _build_visit(
 
     fired: list[dict[str, Any]] = []
     if agent.crawler:
+        detail: dict[str, Any] = {"fetcher": agent.crawler}
+        if useragent.ai_agent_name(facts.user_agent) is not None:
+            # ADR-0037: an AI crawler or assistant, named, so Automated traffic can say so.
+            detail["kind"] = "ai_agent"
         fired.append(
             {
                 "rule_id": "ua.link_preview_fetcher",
                 "category": "crawler",
                 "weight": 100,
-                "detail": {"fetcher": agent.crawler},
+                "detail": detail,
             }
         )
     if probes := sig.exploit_probes(facts.query):
@@ -343,11 +348,22 @@ def _build_visit(
             }
         )
 
+    # ADR-0034: what the request itself says about the device, for when the page's own
+    # report never arrives. Shown with its sources; never read as a client fact.
+    header_map = {name.lower(): value for name, value in facts.raw_headers}
+    server_hints = hints.collect(
+        user_agent=facts.user_agent,
+        headers=header_map,
+        client_ip=facts.client.ip,
+        edge_verified=facts.client.edge_verified,
+    )
+
     visit = Visit(
         id=visit_id,
         link_id=link.id,
         stage=VisitStage.SERVER,
         trace_id=facts.trace_id,
+        server_hints=server_hints,
         user_agent=sig.clean_user_agent(facts.user_agent, client_ip=facts.client.ip),
         ua_family=agent.ua_family,
         ua_version=agent.ua_version,
@@ -710,9 +726,14 @@ async def enrich(
     token: str,
     client_ip: str | None,
     payload: EnrichmentPayload,
+    followup_headers: dict[str, str] | None = None,
 ) -> uuid.UUID:
     """Apply one enrichment. Single-use, prefix-bound, 60 s (F2.AC6, F11.AC4) -- or, on a
-    mobile carrier, bound to the carrier when its CGNAT moved the request (ADR-0032)."""
+    mobile carrier, bound to the carrier when its CGNAT moved the request (ADR-0032).
+
+    ``followup_headers`` are this request's own headers: the Client Hints the capture
+    response asked for with ``Accept-CH`` arrive here, the model above all, and join the
+    visit's ``server_hints`` (ADR-0034)."""
     key = _nonce_key(settings)
     if key is None:
         raise EnrichmentRejected("not_configured")
@@ -738,6 +759,10 @@ async def enrich(
         # Appended, not replaced: the capture path may already have recorded
         # server-side evidence in `signals`.
         values["signals"] = Visit.signals.op("||")(literal(absences, type_=pg.JSONB))
+    if followup_headers and (extra := hints.from_later_request(followup_headers, client_ip)):
+        values["server_hints"] = func.coalesce(
+            Visit.server_hints, literal({"v": hints.HINTS_VERSION}, type_=pg.JSONB)
+        ).op("||")(literal(extra, type_=pg.JSONB))
 
     # The conditional UPDATE is the whole of single-use: a replayed nonce, a visit the
     # sweeper already finalised, and a concurrent double-submit all match zero rows.
@@ -751,6 +776,7 @@ async def enrich(
         .values(
             **values,
             stage=VisitStage.ENRICHED,
+            capture_mode=CaptureMode.CLIENT_JS,
             finalized_at=func.now(),
             enrichment_consumed_at=func.now(),
         )
@@ -808,6 +834,56 @@ async def trip_honeypot(
     )
 
 
+async def mark_script_blocked(
+    db: AsyncSession, settings: Settings, *, token: str, client_ip: str | None
+) -> bool:
+    """The no-script marker (ADR-0034): this page's browser runs no script at all.
+
+    Finalises the visit at once as ``server_only`` with ``capture_mode='js_blocked'``, so
+    it is inferred and alerted now rather than after the 90 s sweep. Silent on every
+    failure, and only for a visit still awaiting its report: a script that ran cannot be
+    contradicted by a marker. Verified like the honeypot -- MAC and prefix, expiry ignored
+    (the image loads with the page, so a late one only means a slow network).
+    """
+    key = _nonce_key(settings)
+    if key is None:
+        return False
+    try:
+        verified = nonces.verify(key, token, ip_prefix=prefix_of(client_ip), check_expiry=False)
+    except nonces.NonceRejectedError:
+        return False
+    row = (
+        await db.execute(
+            update(Visit)
+            .where(
+                Visit.id == verified.visit_id,
+                Visit.stage == VisitStage.SERVER,
+                Visit.enrichment_consumed_at.is_(None),
+            )
+            .values(
+                stage=VisitStage.SERVER_ONLY,
+                capture_mode=CaptureMode.JS_BLOCKED,
+                finalized_at=func.now(),
+                signals=Visit.signals.op("||")(
+                    literal(
+                        [
+                            {
+                                "rule_id": "client.script_blocked",
+                                "category": "absence",
+                                "weight": 0,
+                                "detail": {"reason": "noscript_marker"},
+                            }
+                        ],
+                        type_=pg.JSONB,
+                    )
+                ),
+            )
+            .returning(Visit.id)
+        )
+    ).first()
+    return row is not None
+
+
 # ---------------------------------------------------------------------------
 # Background work: the sweeper and the IP purge
 # ---------------------------------------------------------------------------
@@ -823,7 +899,10 @@ async def sweep(db: AsyncSession) -> int:
         db,
         text(
             """
-            UPDATE visits SET stage = 'server_only', finalized_at = now()
+            UPDATE visits
+            SET stage = 'server_only', finalized_at = now(),
+                -- ADR-0034: only server facts and the request's hints are known.
+                capture_mode = 'server_fallback'
             WHERE id IN (
                 SELECT id FROM visits
                 WHERE stage = 'server' AND occurred_at < now() - make_interval(secs => :after)

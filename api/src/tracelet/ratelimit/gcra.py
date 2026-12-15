@@ -240,3 +240,17 @@ RESET_REQUEST_PER_IDENTIFIER = Limit(
 RECOVERY_PER_IDENTIFIER = Limit(
     name="recovery", per_period=5, period=dt.timedelta(hours=1), burst=3
 )
+
+# ADR-0035. Sending a verification email spends the provider's daily allowance (300 on
+# Brevo's free tier) and lands in someone's inbox: a few an hour per admin is plenty.
+# Confirming spends nothing but is unauthenticated, so it is keyed by network.
+EMAIL_VERIFY_PER_ADMIN = Limit(
+    name="email_verify", per_period=3, period=dt.timedelta(hours=1), burst=3
+)
+EMAIL_CONFIRM_PER_PREFIX = Limit(
+    name="email_confirm", per_period=10, period=dt.timedelta(minutes=15), burst=10
+)
+# An owner inviting by email: generous for a team, tight for a script.
+INVITE_EMAIL_PER_ADMIN = Limit(
+    name="invite_email", per_period=10, period=dt.timedelta(hours=1), burst=5
+)

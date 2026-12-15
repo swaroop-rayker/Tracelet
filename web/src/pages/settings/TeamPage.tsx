@@ -24,6 +24,7 @@ import {
 import { fieldMessage, type ApiError } from '@/api/client';
 import {
   Badge,
+  Checkbox,
   Button,
   Card,
   DataTable,
@@ -128,8 +129,8 @@ function Team(): React.JSX.Element {
     void load();
   }
 
-  async function newLink(admin: AdminSummary): Promise<void> {
-    const result = await issueSetupLink(me.csrf_token, admin.id);
+  async function newLink(admin: AdminSummary, sendEmail = false): Promise<void> {
+    const result = await issueSetupLink(me.csrf_token, admin.id, sendEmail);
     if (!result.ok) {
       setState({ phase: 'error', error: result.error });
       return;
@@ -191,6 +192,11 @@ function Team(): React.JSX.Element {
                 <span className="badges">
                   <Badge tone={STATUS[a.status].tone}>{STATUS[a.status].text}</Badge>
                   {a.locked_until !== null && <Badge tone="warn">Locked</Badge>}
+                  {a.email_bounced ? (
+                    <Badge tone="error">Email bounced</Badge>
+                  ) : (
+                    a.email_verified && <Badge tone="ok">Email verified</Badge>
+                  )}
                 </span>
               ),
             },
@@ -245,6 +251,17 @@ function Team(): React.JSX.Element {
                             }}
                           >
                             New setup link
+                          </MenuItem>
+                        )}
+                        {a.status === 'pending_enrollment' && me.email_available && (
+                          <MenuItem
+                            icon="Link"
+                            onSelect={() => {
+                              close();
+                              void newLink(a, true);
+                            }}
+                          >
+                            Email a new setup link
                           </MenuItem>
                         )}
                         {a.status !== 'pending_enrollment' && (
@@ -359,6 +376,14 @@ function Team(): React.JSX.Element {
       >
         {link !== null && (
           <div className="stack-sm">
+            {link.link.email_sent && (
+              <p className="t-secondary m-0">It was also emailed to them.</p>
+            )}
+            {link.link.email_error !== null && (
+              <p className="field__error m-0" role="alert">
+                The email could not be sent: {link.link.email_error}
+              </p>
+            )}
             <Secret label="One-time setup link" value={link.link.url} />
             <p className="t-meta m-0">
               Expires <Timestamp iso={link.link.expires_at} zone={me.timezone} />.
@@ -383,13 +408,19 @@ function InviteDialog({
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
   const [role, setRole] = useState<AdminRole>('analyst');
+  const [sendEmail, setSendEmail] = useState(me.email_available);
+  const [confirmDomain, setConfirmDomain] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
+  // ADR-0035: the server questioned the domain as a likely typo; the owner may insist.
+  const questioned = error?.fields.some((f) => f.code === 'LIKELY_TYPO') === true;
 
   const reset = (): void => {
     setEmail('');
     setName('');
     setRole('analyst');
+    setSendEmail(me.email_available);
+    setConfirmDomain(false);
     setError(null);
   };
 
@@ -400,6 +431,8 @@ function InviteDialog({
       email: email.trim(),
       display_name: name.trim(),
       role,
+      send_email: sendEmail,
+      confirm_domain: confirmDomain,
     });
     setBusy(false);
     if (!result.ok) {
@@ -431,7 +464,8 @@ function InviteDialog({
       >
         <p className="t-secondary m-0">
           They get a one-time link to choose their own password and add an authenticator. No
-          password is ever set for them.
+          password is ever set for them. The address is checked first: its domain must exist and
+          accept mail.
         </p>
         <Field
           label="Email"
@@ -464,6 +498,23 @@ function InviteDialog({
             ]}
           />
         </div>
+        {(questioned || confirmDomain) && (
+          <Checkbox
+            label="The address is right as typed"
+            checked={confirmDomain}
+            onChange={setConfirmDomain}
+          />
+        )}
+        <Checkbox
+          label={
+            me.email_available
+              ? 'Also email the invitation (finishing from it verifies their address)'
+              : 'Email the invitation (this server has no email provider)'
+          }
+          checked={sendEmail}
+          disabled={!me.email_available}
+          onChange={setSendEmail}
+        />
         {error !== null && fieldError === null && <ErrorNotice error={error} />}
         <div className="dialog__actions">
           <Button

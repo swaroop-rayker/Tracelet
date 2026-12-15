@@ -48,6 +48,8 @@ class Action:
     # credentials
     PASSWORD_CHANGED: Final = "admin.password_changed"
     PASSWORD_RESET_REQUESTED: Final = "admin.password_reset_requested"
+    # ADR-0035: delivered after the response, so the outcome is its own row.
+    PASSWORD_RESET_DELIVERED: Final = "admin.password_reset_delivered"
     PASSWORD_RESET_COMPLETED: Final = "admin.password_reset_completed"
     PASSWORD_RESET_CLI: Final = "admin.password_reset_cli"
     RECOVERY_CODE_USED: Final = "admin.recovery_code_used"
@@ -64,6 +66,15 @@ class Action:
     ENROLLMENT_TOKEN_ISSUED: Final = "admin.enrollment_token_issued"
     ENROLLMENT_COMPLETED: Final = "admin.enrollment_completed"
     TELEGRAM_VERIFIED: Final = "admin.telegram_verified"
+
+    # the email channel (ADR-0035)
+    INVITATION_EMAILED: Final = "admin.invitation_emailed"  # with whether it was sent
+    EMAIL_VERIFICATION_SENT: Final = "admin.email_verification_sent"
+    EMAIL_VERIFIED: Final = "admin.email_verified"
+    EMAIL_BOUNCED: Final = "admin.email_bounced"  # system: the provider's report
+    # recovery_channel or signin_alerts changed: old and new
+    ACCOUNT_CHANNEL_CHANGED: Final = "admin.account_channel_changed"
+    SIGNIN_ALERT_SENT: Final = "admin.signin_alert_sent"  # with the channel and outcome
 
     # tracking links (M2, F1) -- every one is an owner action, CLAUDE.md invariant 9
     LINK_CREATED: Final = "link.created"

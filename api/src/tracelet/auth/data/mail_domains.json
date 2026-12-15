@@ -1,0 +1,27 @@
+{
+  "about": "ADR-0035. 'disposable': throwaway-mailbox services, refused for an admin account (DISPOSABLE_DOMAIN); a subdomain of one counts too. 'common': the mail domains people mistype, for LIKELY_TYPO suggestions. Curated, not exhaustive: an owner may still override a typo warning with confirm_domain, and a disposable service missing here is caught by the verification link it cannot keep.",
+  "disposable": [
+    "10mail.org", "10minutemail.com", "10minutemail.net", "1secmail.com", "1secmail.net",
+    "1secmail.org", "33mail.com", "burnermail.io", "chitthi.in", "crazymailing.com",
+    "discard.email", "dispostable.com", "dropmail.me", "emailfake.com", "emailondeck.com",
+    "emltmp.com", "esiix.com", "fakeinbox.com", "fakemail.net", "fexbox.org", "fexpost.com",
+    "getairmail.com", "getnada.com", "grr.la", "guerrillamail.biz", "guerrillamail.com",
+    "guerrillamail.de", "guerrillamail.info", "guerrillamail.net", "guerrillamail.org",
+    "guerrillamailblock.com", "harakirimail.com", "inboxkitten.com", "linshiyouxiang.net",
+    "mail-temp.com", "mailcatch.com", "maildrop.cc", "mailinator.com", "mailinator.net",
+    "mailnesia.com", "mailpoof.com", "mailto.plus", "mintemail.com", "moakt.com", "mohmal.com",
+    "mytemp.email", "nada.email", "sharklasers.com", "spam4.me", "spambox.us",
+    "spamgourmet.com", "spymail.one", "temp-mail.io", "temp-mail.org", "tempail.com",
+    "tempinbox.com", "tempmail.com", "tempmail.dev", "tempmailo.com", "tempr.email",
+    "throwawaymail.com", "tmail.ws", "tmpmail.net", "tmpmail.org", "trashmail.com",
+    "trashmail.de", "trashmail.net", "wwjmp.com", "xojxe.com", "yopmail.com", "yopmail.fr",
+    "yopmail.net"
+  ],
+  "common": [
+    "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.in", "yahoo.in", "ymail.com",
+    "rocketmail.com", "outlook.com", "outlook.in", "hotmail.com", "live.com", "msn.com",
+    "icloud.com", "me.com", "mac.com", "aol.com", "proton.me", "protonmail.com", "pm.me",
+    "zoho.com", "zohomail.in", "rediffmail.com", "gmx.com", "mail.com", "yandex.com",
+    "fastmail.com", "hey.com", "tutanota.com", "tuta.io"
+  ]
+}

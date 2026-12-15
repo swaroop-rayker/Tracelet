@@ -3011,6 +3011,53 @@ fix was checked by timing the first capture after a restart on production.
 
 ---
 
+### E93 — A password-reset request answered more slowly when the account existed
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-15.
+
+**Symptom.** Found reading the code while designing the email channel (ADR-0035), not
+observed in the wild. `POST /auth/reset/request` always answered `202` with the same body,
+but for an account with a verified Telegram chat it called Telegram before answering --
+hundreds of milliseconds more than for an unknown address.
+
+**Root cause.** The delivery sat on the request path. F8.AC10 requires indistinguishable
+*timing*, not only bodies, and only the existing-account branch did network work.
+
+**Fix.** `request_password_reset` only mints the token and returns what to deliver; the
+router schedules `channels.deliver_reset` as a background task that runs after the response
+is sent and audits the outcome as `admin.password_reset_delivered`. The same applies to the
+new email channel and to sign-in alerts.
+
+**Prevention.** The request audit row now says `delivery: queued`, so a reader can see the
+send is not part of the request; integration tests assert both rows.
+
+**Related:** F8.AC10, ADR-0035, E15.
+
+---
+
+### E94 — The CSRF Referer fallback compared origins by prefix
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-15.
+
+**Symptom.** Found while adding the dashboard host to the CSRF origins (ADR-0033). When a
+request carried no `Origin`, `csrf.verify` accepted any `Referer` that *started with* an
+allowed origin, so `https://tracelet.duckdns.org.evil.example/page` passed the origin check.
+
+**Root cause.** `referer.startswith(origin)`: a host name can be extended past its end.
+
+**Impact.** Limited: the double-submit CSRF token is still required, and it cannot be read
+cross-site. But one of the two independent checks (F8.AC11) was weaker than it read.
+
+**Fix.** The Referer is parsed and its `scheme://host[:port]` compared whole against every
+dashboard host.
+
+**Prevention.** `test_a_referer_is_compared_by_origin_not_by_prefix` in
+`tests/unit/test_edge_hosts.py`.
+
+**Related:** F8.AC11, ADR-0033.
+
+---
+
 Add entries here as bugs are found and fixed. Use the next available `E<n>` identifier and
 the same structure: symptom, root cause, fix, **prevention**.
 

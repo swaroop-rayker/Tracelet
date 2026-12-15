@@ -1,8 +1,11 @@
 """The public capture surface (docs/API.md section 3).
 
-Route names are deliberately boring -- ``/r/``, ``/api/v1/s/``, ``/api/v1/hp/`` --
-because content blockers match URL substrings like ``track`` and ``collect`` and kill
-the request silently in the visitor's browser (B6, F2.AC11). A CI test enforces it.
+Route names are deliberately boring -- ``/r/``, and since ADR-0034 ``POST /r`` for the
+page's report, ``GET /r?id=&js=0`` for the no-script marker and ``/r/h/{token}`` for the
+honeypot -- because content blockers match URL substrings like ``track`` and ``collect``
+and kill the request silently in the visitor's browser (B6, F2.AC11). A CI test enforces
+it. Everything lives under ``/r``, so the link host needs no other route (ADR-0033); the
+older ``/api/v1/s/{nonce}`` and ``/api/v1/hp/{token}`` stay for pages served before.
 
 **``GET /r/{slug}`` never lets an exception reach a visitor** (F15.AC7). The capture
 service already degrades rather than raising; the handler wraps that again, and the
@@ -20,8 +23,9 @@ from pydantic import ValidationError
 
 from tracelet.auth.dependencies import Config, DbSession, client_address
 from tracelet.capture import overload, pages, service
-from tracelet.capture.schemas import MAX_ENRICHMENT_BYTES, EnrichmentPayload
+from tracelet.capture.schemas import MAX_ENRICHMENT_BYTES, EnrichmentPayload, HandoffPayload
 from tracelet.config import Settings
+from tracelet.db.engine import session_scope
 from tracelet.errors import (
     FieldError,
     NonceInvalid,
@@ -75,8 +79,31 @@ async def capture(slug: str, request: Request, settings: Config) -> Response:
 @router.get("/r", include_in_schema=False, summary="Capture through the default link")
 @router.get("/r/", include_in_schema=False, summary="Capture through the default link")
 async def capture_default(request: Request, settings: Config) -> Response:
-    """F1.AC3 as amended: the bare capture path goes through the default link."""
+    """F1.AC3 as amended: the bare capture path goes through the default link -- unless it
+    carries ``id`` and ``js``, which only the capture page's no-script marker does."""
+    params = request.query_params
+    if "id" in params and "js" in params:
+        return await _marker(params["id"], request, settings)
     return await _capture(None, request, settings)
+
+
+async def _marker(token: str, request: Request, settings: Settings) -> Response:
+    """ADR-0034: ``<noscript><img src="/r?id=<token>&js=0">``. The same 1x1 GIF whatever
+    happened -- a probe learns nothing -- and never a capture or a redirect."""
+    try:
+        if len(token) <= 128:
+            ip = client_address(request, settings).ip
+            async with session_scope() as db:
+                decision = await gcra.check(
+                    db, key=prefix_of(ip) or "unknown", limit=service.HONEYPOT_PER_PREFIX
+                )
+                if decision.allowed:
+                    await service.mark_script_blocked(db, settings, token=token, client_ip=ip)
+    except Exception as exc:
+        # Deliberately broad, as the honeypot: a marker that answered differently on
+        # failure would tell a probe something, and it is never worth a 500.
+        log.error("script_marker_failed", error_type=type(exc).__name__, exc_info=exc)
+    return pages.marker_image()
 
 
 # Captures still recording behind their deadline (ADR-0028). Held so the event loop does
@@ -168,19 +195,10 @@ async def _capture(slug: str | None, request: Request, settings: Settings) -> Re
         return pages.last_resort(destination)
 
 
-@router.post(
-    "/api/v1/s/{nonce}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary="Client enrichment for one visit",
-    description=(
-        "Additive and always allowed to fail -- nothing a visitor sees depends on it "
-        "(ADR-0004). Authorised by a single-use nonce bound to the visit and the IP "
-        "prefix, valid for 60 seconds. Every field is optional and every field is a "
-        "claim: the payload is attacker-controlled by construction."
-    ),
-    responses={410: {"description": "Nonce expired, consumed, or from another network"}},
-)
-async def enrich(nonce: str, request: Request, db: DbSession, settings: Config) -> Response:
+async def _receive(
+    request: Request, db: DbSession, settings: Settings, *, path_token: str | None
+) -> Response:
+    """One page report: ``POST /r`` (token in the body) or the older path form."""
     declared = request.headers.get("content-length")
     if declared is not None and declared.isdigit() and int(declared) > MAX_ENRICHMENT_BYTES:
         raise PayloadTooLarge("Enrichment payload is too large.")
@@ -188,8 +206,13 @@ async def enrich(nonce: str, request: Request, db: DbSession, settings: Config) 
     if len(body) > MAX_ENRICHMENT_BYTES:
         raise PayloadTooLarge("Enrichment payload is too large.")
 
+    payload: EnrichmentPayload
     try:
-        payload = EnrichmentPayload.model_validate_json(body or b"{}")
+        if path_token is None:
+            handoff = HandoffPayload.model_validate_json(body or b"{}")
+            token, payload = handoff.token, handoff
+        else:
+            token, payload = path_token, EnrichmentPayload.model_validate_json(body or b"{}")
     except ValidationError as exc:
         raise ValidationFailed(
             "Enrichment payload is invalid.",
@@ -209,7 +232,15 @@ async def enrich(nonce: str, request: Request, db: DbSession, settings: Config) 
         raise RateLimited("Too many requests.", retry_after=decision.retry_after_seconds)
 
     try:
-        await service.enrich(db, settings, token=nonce, client_ip=ip, payload=payload)
+        await service.enrich(
+            db,
+            settings,
+            token=token,
+            client_ip=ip,
+            payload=payload,
+            # The Client Hints the capture response asked for arrive on this request.
+            followup_headers=dict(request.headers),
+        )
     except service.EnrichmentRejected as exc:
         # One response for every reason. The reason goes to the log: telling a caller
         # *why* a nonce failed tells them which part to change.
@@ -218,9 +249,43 @@ async def enrich(nonce: str, request: Request, db: DbSession, settings: Config) 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+_RECEIVE_DESCRIPTION = (
+    "Additive and always allowed to fail -- nothing a visitor sees depends on it "
+    "(ADR-0004). Authorised by a single-use token bound to the visit and the IP "
+    "prefix, valid for 60 seconds. Every field is optional and every field is a "
+    "claim: the payload is attacker-controlled by construction."
+)
+
+
+@router.post(
+    "/r",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="The capture page's report for one visit",
+    description=_RECEIVE_DESCRIPTION
+    + " The page awaits this answer, at most 400 ms, before it leaves (ADR-0034); the "
+    "token travels in the body as `token`.",
+    responses={410: {"description": "Token expired, consumed, or from another network"}},
+)
+async def handoff(request: Request, db: DbSession, settings: Config) -> Response:
+    return await _receive(request, db, settings, path_token=None)
+
+
+@router.post(
+    "/api/v1/s/{nonce}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Client enrichment for one visit (pages served before ADR-0034)",
+    description=_RECEIVE_DESCRIPTION,
+    responses={410: {"description": "Nonce expired, consumed, or from another network"}},
+)
+async def enrich(nonce: str, request: Request, db: DbSession, settings: Config) -> Response:
+    return await _receive(request, db, settings, path_token=nonce)
+
+
+@router.get("/r/h/{token}", include_in_schema=False)
 @router.get("/api/v1/hp/{token}", include_in_schema=False)
 async def honeypot(token: str, request: Request, db: DbSession, settings: Config) -> Response:
-    """F5.AC6. Always ``204``, whatever happened, so a probe learns nothing."""
+    """F5.AC6. Always ``204``, whatever happened, so a probe learns nothing. ``/r/h/`` since
+    ADR-0034, so the link host serves it; the older path for pages served before."""
     try:
         ip = client_address(request, settings).ip
         decision = await gcra.check(

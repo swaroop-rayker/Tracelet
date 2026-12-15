@@ -69,9 +69,27 @@ REGISTRY: Final[tuple[Entry, ...]] = (
         gcra.RESET_REQUEST_PER_IDENTIFIER,
         "admin",
         "Password-reset requests per account",
-        "Per account; the reset link goes to Telegram.",
+        "Per account; the link goes to the account's chosen channel, Telegram or email.",
     ),
     Entry(gcra.RECOVERY_PER_IDENTIFIER, "admin", "Recovery-code uses per account", "Per account."),
+    Entry(
+        gcra.EMAIL_VERIFY_PER_ADMIN,
+        "admin",
+        "Verification emails per admin",
+        "Each spends the email provider's daily allowance (ADR-0035).",
+    ),
+    Entry(
+        gcra.EMAIL_CONFIRM_PER_PREFIX,
+        "admin",
+        "Email confirmations per network",
+        "Unauthenticated, so per network.",
+    ),
+    Entry(
+        gcra.INVITE_EMAIL_PER_ADMIN,
+        "admin",
+        "Invitations sent by email per owner",
+        "Each spends the email provider's daily allowance (ADR-0035).",
+    ),
     Entry(
         capture.DECRYPT_PER_ADMIN,
         "admin",

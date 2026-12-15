@@ -941,6 +941,23 @@ Every visit, newest first. Open one for its full derivation.
 - On mobile, each row becomes a two-line card: time, badge and location, then device and
   network.
 
+*M9.2 (ADR-0037, F9.AC28): a second section, Automated traffic.* The Timeline keeps its title
+and lists people (`audience=people`); a datacenter visit whose device was a person on another
+visit reads **Human · via VPN** (dot: human) and its expanded summary says why. Below it:
+
+```
+┌ Automated traffic ─────────────────────────────────────────────────────────────────────┐
+│ Crawlers and AI agents, bots, spam, spoofed clients and hosting networks. Never notified on.│
+│ Time    Class        Why automated                  Device              Network         │
+│ Friday, 2 October · 4                                                                   │
+│ 09:57   ● Crawler    AI agent · openai              Unknown browser      OpenAI (AS…) › │
+│ 09:51   ● Datacenter Hosting network · Amazon.com…  Chrome 131 · Linux   Amazon (AS16…) › │
+└──────────────────────────────────────────────────────────────────────────────────────┘
+                         [ Load 50 more — showing 50 ]
+```
+
+Same Panel states, same grouping control, same Details drawer; Export gains "CSV, automated".
+
 ### 10.3 Visit detail (F9.AC14)
 
 - **Header:** breadcrumb "Visits / 01J9…X4TQ ⧉", then `h1` "Visit at 09:58, 2 Oct" with a class
@@ -961,6 +978,11 @@ Every visit, newest first. Open one for its full derivation.
   printable page.
 - The derivation table uses the `compact` DataTable, with accepted or suppressed shown as a badge
   plus the reason text.
+- *M9.2 (ADR-0034):* a **Device and capture** card after "About this visit": Captured (how the
+  visit was enriched), Model, Screen @ DPR, Time zone, Languages, Cloudflare's place -- each value
+  followed by where it came from in words ("from Instagram's user agent", "reported by the page"),
+  and a one-line note that such values are shown, never used to classify or locate. The raw
+  fields section adds `fallback`.
 
 ### 10.4 Visitor (F9.AC12)
 
@@ -1032,9 +1054,9 @@ the page stays a calm summary. Plan: `docs/plans/SETTINGS-REDESIGN-PLAN.md`.
 |---|---|---|
 | Profile | Initials, name, email; role and status as Badges; this session's expiry, relative | `GET /auth/me` |
 | Preferences | Theme as a SegmentedControl; display time zone as a Select of the browser's IANA zones; the reporting zone, read-only; System Health's refresh interval as a SegmentedControl, 5 / 15 / 30 / 60 s (F10.AC1, M7) | `PATCH /auth/me/preferences` |
-| Security | Password (Dialog: show/hide, a live 12-character checklist); two-factor status; recovery codes (count, 10-step meter, Regenerate with confirmation); Telegram (two-step Dialog) | `/auth/password`, `/auth/totp/regenerate-codes`, `/auth/telegram/verify/*` |
+| Security | Password (Dialog: show/hide, a live 12-character checklist); two-factor status; recovery codes (count, 10-step meter, Regenerate with confirmation); Telegram (two-step Dialog). *M9.2 (ADR-0035):* Email address (Verified / Not verified / Bounced badge, "Send verification link"); a card "Where security messages go" with Channel (SegmentedControl Telegram / Email, an unverified option disabled) and Sign-in alerts (Switch, disabled without a verified channel). The checklist adds "not mostly a run of neighbouring keys" and a strength line (Very weak … Strong, Fair or better) | `/auth/password`, `/auth/totp/regenerate-codes`, `/auth/telegram/verify/*`, `/auth/email/verify/start`, `PATCH /auth/me/preferences` |
 | Sessions | A DataTable: this device, IP prefix, started, last seen, expires; Revoke per row; Sign out all other sessions | `/auth/sessions`, one `DELETE` per session |
-| Team (owner) | A DataTable of admins; Invite; per row a menu: change role, disable or enable, new setup link, delete | `/admins`, `/admins/{id}/enrollment-token` |
+| Team (owner) | A DataTable of admins; Invite; per row a menu: change role, disable or enable, new setup link, delete. *M9.2:* Invite has "Also email the invitation" (on when email is configured) and, after a `LIKELY_TYPO` refusal, "The address is right as typed"; the status column adds Email verified / Email bounced; the menu adds "Email a new setup link"; the shown-once dialog says whether the email went | `/admins`, `/admins/{id}/enrollment-token` |
 | System | Ready or not, one row per check, Re-check | `GET /readyz` |
 
 - **Destructive actions confirm first (UI-16):** regenerating codes, revoking a session,
@@ -1060,6 +1082,11 @@ token and TOTP flows are unchanged, and the TOTP input gets `inputmode="numeric"
 enrolment and reset, and the TOTP secret shown in groups of four (Copy still copies the raw
 secret). Steps, order and every message are unchanged, the enumeration-resistant ones above
 all (F8.AC10). No QR code (owner decision, 2026-10-06).
+
+*M9.2 (ADR-0035):* `/verify-email?token=…` uses the same card: "Confirm that this address belongs
+to your Tracelet account" and one primary button, **Confirm my email address** -- opening the page
+verifies nothing, so a mail scanner cannot. Then "Confirmed", or the error with its trace id.
+The reset-request page says the link goes by Telegram or email, as the account chose.
 
 ### 10.10 Not found and errors
 

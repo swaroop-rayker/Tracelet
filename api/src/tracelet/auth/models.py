@@ -14,6 +14,7 @@ from ipaddress import IPv4Interface, IPv6Interface
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     ForeignKey,
     Identity,
@@ -88,6 +89,23 @@ class Admin(Base):
     telegram_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     telegram_verified_at: Mapped[dt.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+
+    # ADR-0035 (migration 0020). Verified only by a link sent to the address; a bounce
+    # reported by the provider clears it and says why (CHECK: never both).
+    email_verified_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    email_bounced_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    email_bounce_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Where a reset link (and a sign-in alert) goes: `telegram` or `email` (CHECK).
+    recovery_channel: Mapped[str] = mapped_column(
+        Text, nullable=False, default="telegram", server_default="telegram"
+    )
+    signin_alerts: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
     )
 
     timezone: Mapped[str] = mapped_column(Text, nullable=False, default="Asia/Kolkata")
@@ -278,11 +296,41 @@ class RateLimitBucket(Base):
     )
 
 
+class EmailMessage(Base):
+    """One message sent by email (ADR-0035, migration 0020), for the delivery check.
+
+    ``status`` starts ``sent`` and becomes what the provider reports: ``delivered``,
+    ``deferred``, ``bounced``, ``blocked``, ``invalid`` or ``failed``. Rows older than 30
+    days are deleted by the same job. Never a message body, never a token.
+    """
+
+    __tablename__ = "email_messages"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    admin_id: Mapped[uuid.UUID | None] = mapped_column(
+        pg.UUID(as_uuid=True), ForeignKey("admins.id", ondelete="SET NULL"), nullable=True
+    )
+    purpose: Mapped[str] = mapped_column(Text, nullable=False)
+    recipient: Mapped[str] = mapped_column(pg.CITEXT, nullable=False)
+    provider: Mapped[str] = mapped_column(Text, nullable=False)
+    provider_message_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(Text, nullable=False, default="sent")
+    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sent_at: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    checked_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    def __repr__(self) -> str:
+        return f"EmailMessage(id={self.id}, purpose={self.purpose}, status={self.status})"
+
+
 __all__ = [
     "Admin",
     "AdminRole",
     "AdminStatus",
     "AuditLog",
+    "EmailMessage",
     "EnrollmentToken",
     "PasswordResetToken",
     "RateLimitBucket",

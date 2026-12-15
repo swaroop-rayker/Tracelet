@@ -48,6 +48,12 @@ class Settings(BaseSettings):
     site_address: str = "localhost"
     acme_email: str = ""
 
+    # ADR-0033: the Cloudflare-fronted hosts, both optional. The link host serves the
+    # capture surface only and names every share URL; the dashboard host serves the whole
+    # app and names every link a message carries. Unset, both fall back to site_address.
+    link_host: str | None = None
+    dashboard_host: str | None = None
+
     # When true, the real client IP may be taken from CF-Connecting-IP -- but
     # only when the TCP peer is a verified Cloudflare address (F13.AC6). The
     # header alone is never trusted.
@@ -96,6 +102,31 @@ class Settings(BaseSettings):
     telegram_owner_chat_id: int | None = None
     quiet_hours_start: str = "23:00"
     quiet_hours_end: str = "07:00"
+
+    # --- email (ADR-0035) ----------------------------------------------------
+    # `none`: email is unavailable and every screen says so. `brevo`: Brevo's
+    # transactional API. `file`: development only -- each message is written to
+    # dev_mail_dir instead of being sent; refused in production.
+    email_provider: Literal["none", "brevo", "file"] = "none"
+    brevo_api_key: SecretStr | None = None
+    # A sender Brevo has verified (ideally on the purchased domain, with SPF, DKIM, DMARC).
+    email_from: str | None = None
+    email_from_name: str = "Tracelet"
+    dev_mail_dir: Path = Path("/tmp/tracelet-mail")  # noqa: S108 - development sink only
+    # DNS checks on addresses an owner enters (MX / A / AAAA, null MX). Off makes the
+    # check syntax-only, for a network with no resolver.
+    email_dns_check: bool = True
+
+    # --- password hashing (ADR-0036) -------------------------------------------
+    # HMAC pepper applied before Argon2id, so a stolen backup cannot be attacked offline.
+    # Kept like ip_key: never in the database or a backup. PREVIOUS verifies hashes made
+    # with the old pepper during a rotation; each is rehashed with the current one at the
+    # next sign-in.
+    password_pepper: SecretStr | None = None
+    password_pepper_previous: SecretStr | None = None
+    # Have I Been Pwned's range API, by k-anonymity (only 5 hex characters of the SHA-1
+    # leave the server). None: on in production, off in development and tests.
+    breached_password_check: bool | None = None
 
     # --- geolocation sources (F4.AC5) --------------------------------------
     geo_data_dir: Path = Path("/data/geoip")
@@ -187,6 +218,73 @@ class Settings(BaseSettings):
         the admin in (docs/ERRORS.md E8).
         """
         return f"https://{self.site_address}"
+
+    @property
+    def link_base_url(self) -> str:
+        """Where a share URL points (ADR-0033): the link host, else the main site."""
+        return f"https://{self.link_host}" if self.link_host else self.public_base_url
+
+    @property
+    def dashboard_base_url(self) -> str:
+        """Where a link in a message points: enrolment, reset, verification, alerts."""
+        return f"https://{self.dashboard_host}" if self.dashboard_host else self.public_base_url
+
+    @property
+    def dashboard_hosts(self) -> frozenset[str]:
+        """Every host that serves the dashboard: the CSRF origins (F8.AC11, ADR-0033)."""
+        hosts = {self.site_address}
+        if self.dashboard_host:
+            hosts.add(self.dashboard_host)
+        return frozenset(hosts)
+
+    @property
+    def own_hosts(self) -> frozenset[str]:
+        """Every name this deployment answers to, without a port: a destination must not
+        point back at one (F1.AC2), and a password must not contain one (F8.AC17)."""
+        names = {self.site_address.split(":", 1)[0].lower()}
+        for host in (self.link_host, self.dashboard_host):
+            if host:
+                names.add(host.lower())
+        return frozenset(names)
+
+    @property
+    def email_enabled(self) -> bool:
+        """Whether a message can be sent at all (ADR-0035)."""
+        if self.email_provider == "file":
+            return True
+        return (
+            self.email_provider == "brevo"
+            and self.brevo_api_key is not None
+            and bool(self.brevo_api_key.get_secret_value())
+            and bool(self.email_from)
+        )
+
+    @property
+    def check_breached_passwords(self) -> bool:
+        """ADR-0036: on in production unless switched off; off elsewhere unless on."""
+        if self.breached_password_check is not None:
+            return self.breached_password_check
+        return self.is_production
+
+    @field_validator("link_host", "dashboard_host")
+    @classmethod
+    def _bare_host(cls, value: str | None) -> str | None:
+        """A host name and nothing else: no scheme, port, path or wildcard."""
+        if value is None:
+            return None
+        host = value.strip().lower().rstrip(".")
+        labels = host.split(".")
+        if len(labels) < 2 or not all(
+            label
+            and len(label) <= 63
+            and label[0] != "-"
+            and label[-1] != "-"
+            and all(c.isalnum() or c == "-" for c in label)
+            for label in labels
+        ):
+            msg = f"{value!r} is not a host name such as go.example.com (no scheme, port or path)."
+            raise ValueError(msg)
+        return host
 
     @model_validator(mode="before")
     @classmethod
@@ -318,7 +416,29 @@ class Settings(BaseSettings):
                 problems.append(f"TRACELET_{name.upper()} still has a change-me password")
         if self.site_address.split(":")[0] in {"localhost", "127.0.0.1"}:
             problems.append("TRACELET_SITE_ADDRESS is a local address")
+        # ADR-0035: the file sink writes every message, tokens included, to a directory.
+        if self.email_provider == "file":
+            problems.append("TRACELET_EMAIL_PROVIDER=file is development only")
+        if self.link_host and self.link_host == self.dashboard_host:
+            problems.append(
+                "TRACELET_LINK_HOST and TRACELET_DASHBOARD_HOST are the same host; the link "
+                "host must not serve the dashboard (ADR-0033)"
+            )
         return problems
+
+    def production_warnings(self) -> list[str]:
+        """Not fatal, but logged at every boot until fixed."""
+        warnings: list[str] = []
+        if self.password_pepper is None or not self.password_pepper.get_secret_value():
+            warnings.append(
+                "TRACELET_PASSWORD_PEPPER is not set: password hashes are not peppered (ADR-0036)"
+            )
+        if self.email_provider == "brevo" and not self.email_enabled:
+            warnings.append(
+                "TRACELET_EMAIL_PROVIDER=brevo but TRACELET_BREVO_API_KEY or "
+                "TRACELET_EMAIL_FROM is missing: email is unavailable (ADR-0035)"
+            )
+        return warnings
 
     def require(self, field: str, feature: str) -> str:
         """Return a milestone-gated secret, or explain precisely what is missing.

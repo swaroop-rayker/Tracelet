@@ -20,6 +20,7 @@ import datetime as dt
 import re
 import secrets
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import structlog
@@ -27,7 +28,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tracelet.audit import log as audit
-from tracelet.auth import challenges, recovery, sessions, totp
+from tracelet.auth import challenges, channels, passwords, recovery, sessions, totp
 from tracelet.auth.challenges import ChallengeKind
 from tracelet.auth.models import (
     Admin,
@@ -39,14 +40,10 @@ from tracelet.auth.models import (
 from tracelet.config import Settings
 from tracelet.crypto.envelope import Envelope
 from tracelet.crypto.hashing import (
-    argon2_parameters,
     constant_time_equals,
-    hash_password,
-    needs_rehash,
     new_token,
     sha256_bytes,
     verify_dummy_password,
-    verify_password,
 )
 from tracelet.errors import (
     AccountLocked,
@@ -119,8 +116,33 @@ def _tokenise(value: str) -> set[str]:
     }
 
 
-def validate_password(password: str, *, email: str, site_address: str) -> None:
-    """Raise :class:`ValidationFailed` with a field-level error, or return."""
+# Labels of a host name that say nothing about this deployment.
+_GENERIC_LABELS = frozenset({"www", "duckdns", "com", "org", "net", "co"})
+
+
+def _site_tokens(hosts: Iterable[str]) -> set[str]:
+    """Every name label of every host this deployment answers to (ADR-0033) -- "tracelet"
+    and "soliton" for tracelet.soliton.in -- but never the top-level domain."""
+    tokens: set[str] = set()
+    for raw in hosts:
+        host = raw.split(":", 1)[0].lower()
+        if not host or host in {"localhost", "127.0.0.1"}:
+            continue
+        labels = host.split(".")[:-1] or host.split(".")
+        for label in labels:
+            if label not in _GENERIC_LABELS:
+                tokens |= _tokenise(label)
+    return tokens
+
+
+def validate_password(
+    password: str, *, email: str, site_address: str, extra_hosts: Iterable[str] = ()
+) -> None:
+    """Raise :class:`ValidationFailed` with a field-level error, or return.
+
+    Every rule that can be decided without the network (F8.AC17 as extended, ADR-0036);
+    the breach check is :func:`validate_new_password`'s, as it needs one.
+    """
     from tracelet.errors import FieldError  # noqa: PLC0415 - avoids a module import cycle
 
     errors: list[FieldError] = []
@@ -134,12 +156,22 @@ def validate_password(password: str, *, email: str, site_address: str) -> None:
                 message=f"Must be at least {MIN_PASSWORD_LENGTH} characters.",
             )
         )
-    if lowered in _OBVIOUS_PASSWORDS:
+    if lowered in _OBVIOUS_PASSWORDS or passwords.common_base(password) is not None:
         errors.append(
             FieldError(
                 field="new_password",
                 code="TOO_COMMON",
-                message="This is a commonly used password. Choose something else.",
+                message="This is, or is built around, a commonly used password. Choose "
+                "something else.",
+            )
+        )
+    if passwords.predictable_share(password) >= 0.6:
+        errors.append(
+            FieldError(
+                field="new_password",
+                code="TOO_PREDICTABLE",
+                message="Mostly a run of neighbouring keys or characters (like 2345 or "
+                "qwerty). Mix it up.",
             )
         )
     # A password built from the account name or the site name is the first thing
@@ -158,18 +190,15 @@ def validate_password(password: str, *, email: str, site_address: str) -> None:
                 message="Must not contain your account name.",
             )
         )
-    host = site_address.split(":", 1)[0].lower()
-    if host and host != "localhost":
-        # Only the registrable part: a password containing "com" is not a problem.
-        site_tokens = _tokenise(host.split(".")[0])
-        if site_tokens & password_tokens:
-            errors.append(
-                FieldError(
-                    field="new_password",
-                    code="CONTAINS_SITE_NAME",
-                    message="Must not contain the site name.",
-                )
+    # Only name labels: a password containing "com" or "in" is not a problem.
+    if _site_tokens([site_address, *extra_hosts]) & password_tokens:
+        errors.append(
+            FieldError(
+                field="new_password",
+                code="CONTAINS_SITE_NAME",
+                message="Must not contain the site name.",
             )
+        )
     if len(set(password)) < 5:
         errors.append(
             FieldError(
@@ -178,9 +207,40 @@ def validate_password(password: str, *, email: str, site_address: str) -> None:
                 message="Uses too few distinct characters.",
             )
         )
+    # Only once the rules above are met: a too-short password is not also "weak" news.
+    if not errors and passwords.score(password) < passwords.MIN_SCORE:
+        errors.append(
+            FieldError(
+                field="new_password",
+                code="TOO_WEAK",
+                message="Too easy to guess. Make it longer, or mix in other kinds of character.",
+            )
+        )
 
     if errors:
         raise ValidationFailed("Password does not meet the policy.", errors=errors)
+
+
+async def validate_new_password(password: str, *, email: str, settings: Settings) -> None:
+    """:func:`validate_password` against every host this deployment answers to, then the
+    breach check (ADR-0036): k-anonymity, and silent if the service cannot be reached."""
+    validate_password(
+        password, email=email, site_address=settings.site_address, extra_hosts=settings.own_hosts
+    )
+    if await passwords.breached(password, settings):
+        from tracelet.errors import FieldError  # noqa: PLC0415 - avoids a module import cycle
+
+        raise ValidationFailed(
+            "Password does not meet the policy.",
+            errors=[
+                FieldError(
+                    field="new_password",
+                    code="BREACHED",
+                    message="This password has appeared in a data breach, so it is on "
+                    "attackers' lists. Choose another.",
+                )
+            ],
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -237,6 +297,7 @@ class MfaChallenge:
 
 async def authenticate_password(
     db: AsyncSession,
+    settings: Settings,
     *,
     email: str,
     password: str,
@@ -292,7 +353,7 @@ async def authenticate_password(
         )
         raise Unauthenticated("Incorrect credentials.")
 
-    if not verify_password(admin.password_hash, password):
+    if not passwords.verify(admin.password_hash, admin.password_params, password, settings):
         failed = admin.failed_login_count + 1
         values: dict[str, object] = {"failed_login_count": failed}
         if failed >= MAX_FAILED_LOGINS:
@@ -309,11 +370,11 @@ async def authenticate_password(
         )
         raise Unauthenticated("Incorrect credentials.")
 
-    # Correct. Clear the failure counter and upgrade the hash if the policy moved on.
+    # Correct. Clear the failure counter and upgrade the hash if the policy moved on --
+    # new Argon2 parameters, or a pepper added or rotated (ADR-0036).
     values = {"failed_login_count": 0, "locked_until": None}
-    if needs_rehash(admin.password_hash):
-        values["password_hash"] = hash_password(password)
-        values["password_params"] = argon2_parameters()
+    if passwords.needs_upgrade(admin.password_hash, admin.password_params, settings):
+        values["password_hash"], values["password_params"] = passwords.make_hash(password, settings)
         log.info("password_rehashed", admin_id=str(admin.id))
     await db.execute(update(Admin).where(Admin.id == admin.id).values(**values))
 
@@ -430,7 +491,7 @@ async def issue_enrollment_token(
         trace_id=trace_id,
     )
     return EnrollmentOffer(
-        url=f"{settings.public_base_url}/enroll?token={token}", expires_at=expires
+        url=f"{settings.dashboard_base_url}/enroll?token={token}", expires_at=expires
     )
 
 
@@ -493,6 +554,7 @@ async def complete_enrollment(
     token: str,
     password: str,
     trace_id: str | None,
+    email_token: str | None = None,
 ) -> EnrollmentResult:
     """Set the first password, enrol TOTP, and issue recovery codes.
 
@@ -507,23 +569,27 @@ async def complete_enrollment(
     admin = await get_by_id(db, admin_id)
     # Validated BEFORE the token is spent, so a rejected password does not cost the
     # admin their invite (docs/ERRORS.md E14).
-    validate_password(password, email=admin.email, site_address=settings.site_address)
+    await validate_new_password(password, email=admin.email, settings=settings)
 
     if await _consume_single_use_token(db, EnrollmentToken, token) is None:
         # Lost a race with a concurrent submission of the same link.
         raise NotFound("This enrollment link is invalid or has expired.")
+
+    # The invitation came by email (ADR-0035): finishing from it proves the address.
+    email_verified = await channels.confirm_invited_email(db, admin=admin, token=email_token)
 
     enrollment = totp.generate_enrollment(
         admin_id=admin.id, email=admin.email, key_path=str(settings.ip_key_file)
     )
     codes = await recovery.issue(db, admin.id)
 
+    password_hash, password_params = passwords.make_hash(password, settings)
     await db.execute(
         update(Admin)
         .where(Admin.id == admin.id)
         .values(
-            password_hash=hash_password(password),
-            password_params=argon2_parameters(),
+            password_hash=password_hash,
+            password_params=password_params,
             password_changed_at=now(),
             totp_secret_enc=enrollment.sealed.payload,
             totp_key_version=enrollment.sealed.key_version,
@@ -538,6 +604,7 @@ async def complete_enrollment(
         target_type="admin",
         target_id=str(admin.id),
         trace_id=trace_id,
+        detail={"email_verified": email_verified},
     )
     await db.refresh(admin)
 
@@ -657,17 +724,20 @@ async def change_password(
     believing it locks an attacker out, and without this an attacker holding a live
     session keeps it.
     """
-    if admin.password_hash is None or not verify_password(admin.password_hash, current_password):
+    if admin.password_hash is None or not passwords.verify(
+        admin.password_hash, admin.password_params, current_password, settings
+    ):
         raise Unauthenticated("Current password is incorrect.")
 
-    validate_password(new_password, email=admin.email, site_address=settings.site_address)
+    await validate_new_password(new_password, email=admin.email, settings=settings)
 
+    password_hash, password_params = passwords.make_hash(new_password, settings)
     await db.execute(
         update(Admin)
         .where(Admin.id == admin.id)
         .values(
-            password_hash=hash_password(new_password),
-            password_params=argon2_parameters(),
+            password_hash=password_hash,
+            password_params=password_params,
             password_changed_at=now(),
         )
     )
@@ -694,18 +764,20 @@ async def request_password_reset(
     email: str,
     ip: str | None,
     trace_id: str | None,
-) -> None:
-    """Send a reset link over Telegram.
+) -> channels.ResetDelivery | None:
+    """Mint a reset link for the account's channel -- Telegram or email, as the account
+    holder chose (ADR-0035) -- and return what to deliver, or ``None``.
 
-    **Always returns without error**, whether or not the account exists, has a
-    verified chat, or Telegram succeeded. The endpoint answers 202 unconditionally
-    (F8.AC10) -- reporting "no such account" or "delivery failed" here would be a
-    reliable enumeration oracle. Failures go to the log and the audit trail.
+    **Delivers nothing itself.** The caller schedules :func:`channels.deliver_reset` to run
+    after the response has been sent, so the answer takes the same time whether or not the
+    account exists, has a verified channel, or the channel is slow (F8.AC10, ERRORS E93).
+    The endpoint answers 202 unconditionally; the truth goes to the audit trail.
     """
     admin = await get_by_email(db, email)
     prefix = sessions.prefix_of(ip)
+    channel = channels.resolve(admin, settings) if admin is not None else None
 
-    if admin is None or admin.telegram_chat_id is None or admin.telegram_verified_at is None:
+    if admin is None or channel is None:
         await audit.record(
             db,
             action=audit.Action.PASSWORD_RESET_REQUESTED,
@@ -715,7 +787,7 @@ async def request_password_reset(
             detail={"delivered": False, "reason": "no_verified_channel"},
         )
         log.info("password_reset_no_channel", has_admin=admin is not None)
-        return
+        return None
 
     token = new_token(32)
     db.add(
@@ -727,29 +799,23 @@ async def request_password_reset(
         )
     )
 
-    url = f"{settings.public_base_url}/reset?token={token}"
-    delivered = True
-    try:
-        await telegram.send_message(
-            bot_token=settings.require("telegram_bot_token", "Password reset over Telegram"),
-            chat_id=admin.telegram_chat_id,
-            text=telegram.password_reset_message(
-                display_name=admin.display_name,
-                url=url,
-                minutes_valid=int(RESET_TTL.total_seconds() // 60),
-            ),
-        )
-    except (telegram.TelegramError, RuntimeError) as exc:
-        delivered = False
-        log.error("password_reset_delivery_failed", error=str(exc))
-
     await audit.record(
         db,
         action=audit.Action.PASSWORD_RESET_REQUESTED,
         actor_admin_id=admin.id,
         actor_ip_prefix=prefix,
         trace_id=trace_id,
-        detail={"delivered": delivered},
+        # The outcome is admin.password_reset_delivered, written after the response.
+        detail={"channel": channel, "delivery": "queued"},
+    )
+    return channels.ResetDelivery(
+        admin_id=admin.id,
+        channel=channel,
+        name=admin.display_name,
+        email=admin.email,
+        chat_id=admin.telegram_chat_id,
+        url=f"{settings.dashboard_base_url}/reset?token={token}",
+        minutes=int(RESET_TTL.total_seconds() // 60),
     )
 
 
@@ -769,17 +835,18 @@ async def confirm_password_reset(
     admin = await get_by_id(db, admin_id)
     # Validated BEFORE the token is spent: being told the password is too weak must
     # not also invalidate the link (docs/ERRORS.md E14).
-    validate_password(new_password, email=admin.email, site_address=settings.site_address)
+    await validate_new_password(new_password, email=admin.email, settings=settings)
 
     if await _consume_single_use_token(db, PasswordResetToken, token) is None:
         raise NotFound("This reset link is invalid or has expired.")
 
+    password_hash, password_params = passwords.make_hash(new_password, settings)
     await db.execute(
         update(Admin)
         .where(Admin.id == admin.id)
         .values(
-            password_hash=hash_password(new_password),
-            password_params=argon2_parameters(),
+            password_hash=password_hash,
+            password_params=password_params,
             password_changed_at=now(),
             failed_login_count=0,
             locked_until=None,

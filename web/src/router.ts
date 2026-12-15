@@ -20,8 +20,10 @@ export type Route =
   | { readonly name: 'reset-request' }
   /** `/enroll?token=…` -- the one-time invitation link. */
   | { readonly name: 'enroll'; readonly token: string | null }
-  /** `/reset?token=…` -- delivered over Telegram (F8.AC7). */
+  /** `/reset?token=…` -- delivered by Telegram or email (F8.AC7, ADR-0035). */
   | { readonly name: 'reset'; readonly token: string | null }
+  /** `/verify-email?token=…` -- confirms an address (ADR-0035). */
+  | { readonly name: 'verify-email'; readonly token: string | null }
   | { readonly name: 'dashboard' }
   | { readonly name: 'not-found'; readonly path: string };
 
@@ -44,6 +46,8 @@ export function parseRoute(url: string): Route {
       return { name: 'enroll', token };
     case '/reset':
       return { name: 'reset', token };
+    case '/verify-email':
+      return { name: 'verify-email', token };
     default:
       // Every other path belongs to the dashboard, whose router has its own 404.
       return { name: 'dashboard' };
@@ -64,6 +68,10 @@ export function pathFor(route: Route): string {
       return route.token === null ? '/enroll' : `/enroll?token=${encodeURIComponent(route.token)}`;
     case 'reset':
       return route.token === null ? '/reset' : `/reset?token=${encodeURIComponent(route.token)}`;
+    case 'verify-email':
+      return route.token === null
+        ? '/verify-email'
+        : `/verify-email?token=${encodeURIComponent(route.token)}`;
     case 'not-found':
       return route.path;
   }

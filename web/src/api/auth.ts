@@ -38,7 +38,21 @@ export interface Me {
   readonly session_expires_at: string;
   /** The zone analytics buckets are cut in (ADR-0016). */
   readonly reporting_tz: string;
+  /** ADR-0035: the address, verified only by a link sent to it; a bounce unverifies it. */
+  readonly email_verified: boolean;
+  readonly email_bounced: boolean;
+  readonly email_bounce_reason: string | null;
+  /** Where reset links and sign-in alerts go. */
+  readonly recovery_channel: RecoveryChannel;
+  readonly signin_alerts: boolean;
+  /** Whether this server can send by email, or by Telegram, at all. */
+  readonly email_available: boolean;
+  readonly telegram_available: boolean;
+  /** ADR-0033: where share links live (the link host behind Cloudflare). */
+  readonly link_base_url: string;
 }
+
+export type RecoveryChannel = 'telegram' | 'email';
 
 export interface MfaChallenge {
   readonly mfa_token: string;
@@ -70,6 +84,10 @@ export interface AdminSummary {
   readonly status: AdminStatus;
   readonly totp_enrolled: boolean;
   readonly telegram_verified: boolean;
+  readonly email_verified: boolean;
+  readonly email_bounced: boolean;
+  readonly email_bounce_reason: string | null;
+  readonly recovery_channel: RecoveryChannel;
   readonly last_login_at: string | null;
   readonly locked_until: string | null;
   readonly created_at: string;
@@ -105,6 +123,14 @@ function parseMe(value: unknown): Me | null {
     session_id,
     session_expires_at,
     reporting_tz,
+    email_verified,
+    email_bounced,
+    email_bounce_reason,
+    recovery_channel,
+    signin_alerts,
+    email_available,
+    telegram_available,
+    link_base_url,
   } = value;
   if (!str(id) || !str(email) || !str(display_name) || !str(timezone) || !str(theme)) return null;
   if (role !== 'owner' && role !== 'analyst') return null;
@@ -114,6 +140,11 @@ function parseMe(value: unknown): Me | null {
   if (typeof health_refresh_seconds !== 'number') return null;
   if (!str(csrf_token) || !str(session_id) || !str(session_expires_at)) return null;
   if (!str(reporting_tz)) return null;
+  if (typeof email_verified !== 'boolean' || typeof email_bounced !== 'boolean') return null;
+  if (typeof signin_alerts !== 'boolean') return null;
+  if (typeof email_available !== 'boolean' || typeof telegram_available !== 'boolean') return null;
+  if (recovery_channel !== 'telegram' && recovery_channel !== 'email') return null;
+  if (!str(link_base_url)) return null;
   return {
     id,
     email,
@@ -130,6 +161,14 @@ function parseMe(value: unknown): Me | null {
     session_id,
     session_expires_at,
     reporting_tz,
+    email_verified,
+    email_bounced,
+    email_bounce_reason: str(email_bounce_reason) ? email_bounce_reason : null,
+    recovery_channel,
+    signin_alerts,
+    email_available,
+    telegram_available,
+    link_base_url,
   };
 }
 
@@ -183,6 +222,10 @@ function parseAdmin(entry: unknown): AdminSummary | null {
     status,
     totp_enrolled: entry.totp_enrolled === true,
     telegram_verified: entry.telegram_verified === true,
+    email_verified: entry.email_verified === true,
+    email_bounced: entry.email_bounced === true,
+    email_bounce_reason: str(entry.email_bounce_reason) ? entry.email_bounce_reason : null,
+    recovery_channel: entry.recovery_channel === 'email' ? 'email' : 'telegram',
     last_login_at: str(entry.last_login_at) ? entry.last_login_at : null,
     locked_until: str(entry.locked_until) ? entry.locked_until : null,
     created_at: str(entry.created_at) ? entry.created_at : '',
@@ -200,29 +243,52 @@ function parseAdmins(value: unknown): readonly AdminSummary[] | null {
   return rows;
 }
 
-/** A one-time setup link: shown once, never stored by the client (API §5). */
+/**
+ * A one-time setup link: shown once, never stored by the client (API §5). With
+ * `email_sent`, it also went to the invitee by email (ADR-0035); `email_error` says why not.
+ */
 export interface SetupLink {
   readonly url: string;
   readonly expires_at: string;
+  readonly email_sent: boolean;
+  readonly email_error: string | null;
 }
 
 export interface Invited {
   readonly admin: AdminSummary;
   readonly link: SetupLink;
+  /** "verified", "unverified" (DNS could not say) or "skipped" (checks off, a test domain). */
+  readonly email_domain: string;
 }
 
 function parseInvited(value: unknown): Invited | null {
   if (!isRecord(value)) return null;
   const admin = parseAdmin(value.admin);
-  const { enrollment_url, enrollment_expires_at } = value;
+  const { enrollment_url, enrollment_expires_at, email_sent, email_error, email_domain } = value;
   if (admin === null || !str(enrollment_url) || !str(enrollment_expires_at)) return null;
-  return { admin, link: { url: enrollment_url, expires_at: enrollment_expires_at } };
+  return {
+    admin,
+    link: {
+      url: enrollment_url,
+      expires_at: enrollment_expires_at,
+      email_sent: email_sent === true,
+      email_error: str(email_error) ? email_error : null,
+    },
+    email_domain: str(email_domain) ? email_domain : 'skipped',
+  };
 }
 
 function parseSetupLink(value: unknown): SetupLink | null {
   if (!isRecord(value)) return null;
-  const { url, expires_at } = value;
-  return str(url) && str(expires_at) ? { url, expires_at } : null;
+  const { url, expires_at, email_sent, email_error } = value;
+  return str(url) && str(expires_at)
+    ? {
+        url,
+        expires_at,
+        email_sent: email_sent === true,
+        email_error: str(email_error) ? email_error : null,
+      }
+    : null;
 }
 
 function parseCodes(value: unknown): readonly string[] | null {
@@ -284,10 +350,15 @@ export function logout(csrfToken: string): Promise<ApiResult<null>> {
  * Returned exactly once. Neither is retrievable afterwards, which is why the page
  * that calls this must not navigate away before the admin has saved them.
  */
-export function enroll(token: string, password: string): Promise<ApiResult<Enrollment>> {
+export function enroll(
+  token: string,
+  password: string,
+  emailToken: string | null = null,
+): Promise<ApiResult<Enrollment>> {
   return request(`${AUTH}/enroll`, {
     method: 'POST',
-    body: { token, password },
+    // ADR-0035: present when the invitation arrived by email; finishing proves the address.
+    body: emailToken === null ? { token, password } : { token, password, email_token: emailToken },
     parse: parseEnrollment,
   });
 }
@@ -368,7 +439,15 @@ export function fetchAdmins(): Promise<ApiResult<readonly AdminSummary[]>> {
 
 export function createAdmin(
   csrfToken: string,
-  invite: { readonly email: string; readonly display_name: string; readonly role: AdminRole },
+  invite: {
+    readonly email: string;
+    readonly display_name: string;
+    readonly role: AdminRole;
+    /** ADR-0035: also email the invitation. */
+    readonly send_email?: boolean;
+    /** Accept an address the typo check questioned. */
+    readonly confirm_domain?: boolean;
+  },
 ): Promise<ApiResult<Invited>> {
   return request(ADMINS, { method: 'POST', csrfToken, body: invite, parse: parseInvited });
 }
@@ -398,10 +477,15 @@ export function deleteAdmin(csrfToken: string, adminId: string): Promise<ApiResu
   });
 }
 
-export function issueSetupLink(csrfToken: string, adminId: string): Promise<ApiResult<SetupLink>> {
+export function issueSetupLink(
+  csrfToken: string,
+  adminId: string,
+  sendEmail = false,
+): Promise<ApiResult<SetupLink>> {
   return request(`${ADMINS}/${encodeURIComponent(adminId)}/enrollment-token`, {
     method: 'POST',
     csrfToken,
+    body: { send_email: sendEmail },
     parse: parseSetupLink,
   });
 }
@@ -434,13 +518,36 @@ export function confirmTelegramVerification(
   });
 }
 
-/** Persist a display preference (F9.AC16, F10.AC1). Returns the refreshed `/me`. */
+// ---------------------------------------------------------------------------
+// Email channel (ADR-0035)
+// ---------------------------------------------------------------------------
+
+/** Email yourself a single-use link that confirms your address. */
+export function startEmailVerification(csrfToken: string): Promise<ApiResult<null>> {
+  return request(`${AUTH}/email/verify/start`, { method: 'POST', csrfToken, parse: noContent });
+}
+
+/** No session needed: the token is the proof. */
+export function confirmEmailVerification(token: string): Promise<ApiResult<null>> {
+  return request(`${AUTH}/email/verify/confirm`, {
+    method: 'POST',
+    body: { token },
+    parse: noContent,
+  });
+}
+
+/**
+ * Persist a preference (F9.AC16, F10.AC1), or where security messages go (ADR-0035:
+ * `recovery_channel`, `signin_alerts` -- verified channels only, audited). Returns `/me`.
+ */
 export function updatePreferences(
   csrfToken: string,
   preferences: {
     readonly theme?: string;
     readonly timezone?: string;
     readonly health_refresh_seconds?: number;
+    readonly recovery_channel?: RecoveryChannel;
+    readonly signin_alerts?: boolean;
   },
 ): Promise<ApiResult<Me>> {
   return request(`${AUTH}/me/preferences`, {

@@ -450,7 +450,7 @@ function CloneDialog({
             onChange={setSlug}
             mono
             maxLength={32}
-            hint={`4–32 of a–z, 0–9 and -. The address is ${window.location.origin}/r/${slug.trim().toLowerCase() || '…'}`}
+            hint={`4–32 of a–z, 0–9 and -. The address is ${me.link_base_url}/r/${slug.trim().toLowerCase() || '…'}`}
             error={fieldError('slug')}
           />
           <Field
@@ -570,7 +570,7 @@ function LinkDialog({
             onChange={setSlug}
             mono
             maxLength={32}
-            hint={`4–32 of a–z, 0–9 and -. The address is ${window.location.origin}/r/${slug.trim().toLowerCase() || '…'}`}
+            hint={`4–32 of a–z, 0–9 and -. The address is ${me.link_base_url}/r/${slug.trim().toLowerCase() || '…'}`}
             error={fieldError('slug')}
           />
         </div>

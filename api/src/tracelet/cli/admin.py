@@ -23,15 +23,14 @@ import structlog
 from sqlalchemy import func, select, update
 
 from tracelet.audit import log as audit
-from tracelet.auth import recovery, sessions
+from tracelet.auth import passwords, recovery, sessions
 from tracelet.auth.models import Admin, AdminRole, AdminStatus
 from tracelet.auth.service import (
     get_by_email,
     issue_enrollment_token,
-    validate_password,
+    validate_new_password,
 )
 from tracelet.config import get_settings
-from tracelet.crypto.hashing import argon2_parameters, hash_password
 from tracelet.db.engine import dispose_engine, init_engine, session_scope
 from tracelet.errors import ValidationFailed
 from tracelet.logging import configure_logging
@@ -191,19 +190,22 @@ async def _reset_password(email: str, *, revoke_sessions: bool) -> int:
                 return 1
 
         try:
-            validate_password(new_password, email=admin.email, site_address=settings.site_address)
+            # The same policy as the dashboard, the breach check included (ADR-0036).
+            await validate_new_password(new_password, email=admin.email, settings=settings)
         except ValidationFailed as exc:
             print("Password rejected:", file=sys.stderr)
             for err in exc.errors:
                 print(f"  - {err.message}", file=sys.stderr)
             return 1
 
+        # Peppered like every other hash when TRACELET_PASSWORD_PEPPER is set (ADR-0036).
+        password_hash, password_params = passwords.make_hash(new_password, settings)
         await db.execute(
             update(Admin)
             .where(Admin.id == admin.id)
             .values(
-                password_hash=hash_password(new_password),
-                password_params=argon2_parameters(),
+                password_hash=password_hash,
+                password_params=password_params,
                 password_changed_at=func.now(),
                 failed_login_count=0,
                 locked_until=None,

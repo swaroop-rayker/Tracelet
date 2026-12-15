@@ -1,0 +1,48 @@
+# ---------------------------------------------------------------------------
+# Edge profile `cloudflare` (ADR-0033): two more hosts, both proxied by Cloudflare.
+#
+#   TRACELET_LINK_HOST       e.g. go.soliton.in        capture only (`capture_only`)
+#   TRACELET_DASHBOARD_HOST  e.g. tracelet.soliton.in  the whole app (`full_app`)
+#
+# Both present the Cloudflare Origin CA certificate for soliton.in and *.soliton.in,
+# mounted read-only from secrets/cf-origin/ (origin.pem, origin.key; the key 0600).
+# Cloudflare's SSL/TLS mode must be "Full (strict)", which validates exactly this
+# certificate: without a site for the name, Caddy has no certificate to offer and
+# Cloudflare reports Error 525.
+#
+# The `.invalid` defaults exist so that a missing variable can never stop Caddy from
+# starting -- the redirect must never fail (CLAUDE.md invariant 1). `tl deploy` refuses
+# this profile without both hosts and both files, so they are never what serves.
+# ---------------------------------------------------------------------------
+
+# Only Cloudflare may use these names (ADR-0033). Anyone who finds the origin's address
+# and asks it for go.soliton.in directly gets a 404 that names nothing. Private
+# addresses stay allowed: `curl --resolve ...:443:127.0.0.1` on the VM arrives from the
+# Docker gateway. The same list as the Caddyfile's trusted_proxies and net.py;
+# tests/unit/test_caddyfile.py compares all three.
+(cloudflare_gate) {
+	@not_cloudflare {
+		not remote_ip private_ranges 173.245.48.0/20 103.21.244.0/22 103.22.200.0/22 103.31.4.0/22 141.101.64.0/18 108.162.192.0/18 190.93.240.0/20 188.114.96.0/20 197.234.240.0/22 198.41.128.0/17 162.158.0.0/15 104.16.0.0/13 104.24.0.0/14 172.64.0.0/13 131.0.72.0/22 2400:cb00::/32 2606:4700::/32 2803:f800::/32 2405:b500::/32 2405:8100::/32 2a06:98c0::/29 2c0f:f248::/32
+	}
+	# First among the site's handle blocks, so it decides before any route does
+	# (handle blocks keep their written order unless both carry a single path matcher).
+	handle @not_cloudflare {
+		header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+		header Cache-Control "no-store"
+		respond "Not found" 404
+	}
+}
+
+# Capture only: /r, /r/*, /privacy. Everything else is a 404.
+{$TRACELET_LINK_HOST:go.invalid} {
+	tls /etc/caddy/origin/origin.pem /etc/caddy/origin/origin.key
+	import cloudflare_gate
+	import capture_only
+}
+
+# The dashboard, the admin API and capture, exactly as the main site serves them.
+{$TRACELET_DASHBOARD_HOST:dashboard.invalid} {
+	tls /etc/caddy/origin/origin.pem /etc/caddy/origin/origin.key
+	import cloudflare_gate
+	import full_app
+}

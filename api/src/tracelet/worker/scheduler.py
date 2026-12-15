@@ -29,6 +29,7 @@ import structlog
 from sqlalchemy import text
 
 from tracelet.analytics import rollup
+from tracelet.auth import channels
 from tracelet.capture import overload, service
 from tracelet.db.engine import session_scope
 from tracelet.inference import engine as inference
@@ -130,6 +131,10 @@ JOBS: tuple[Job, ...] = (
     # The nightly backup and the monthly restore check (ADR-0014, ADR-0022), on the same
     # 15-minute check: each runs when it is due and not before.
     Job(name="backups", every_seconds=900, run=backups.run_scheduled_once),
+    # The email channel (ADR-0035): what the provider says happened to recent messages --
+    # a hard bounce marks the address -- and rows past 30 days deleted. Nothing to ask
+    # while email is not configured.
+    Job(name="email_status", every_seconds=600, run=channels.run_delivery_check_once),
 )
 
 

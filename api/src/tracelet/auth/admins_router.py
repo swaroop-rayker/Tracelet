@@ -21,12 +21,18 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from tracelet.audit import log as audit
-from tracelet.auth import sessions
+from tracelet.auth import channels, emailcheck, sessions
 from tracelet.auth.dependencies import Config, DbSession, OwnerPrincipal, client_ip
 from tracelet.auth.models import Admin, AdminRole, AdminStatus, AuditLog
-from tracelet.auth.service import get_by_email, get_by_id, issue_enrollment_token
+from tracelet.auth.service import (
+    ENROLLMENT_TTL,
+    get_by_email,
+    get_by_id,
+    issue_enrollment_token,
+)
 from tracelet.auth.types import AdminEmail
-from tracelet.errors import LastOwner, NotFound, ValidationFailed
+from tracelet.errors import LastOwner, NotFound, RateLimited, ValidationFailed
+from tracelet.ratelimit import gcra
 
 log = structlog.get_logger(__name__)
 
@@ -41,6 +47,11 @@ class AdminSummary(BaseModel):
     status: AdminStatus
     totp_enrolled: bool
     telegram_verified: bool
+    # ADR-0035: the address's state, so the owner sees a bounce without asking.
+    email_verified: bool
+    email_bounced: bool
+    email_bounce_reason: str | None
+    recovery_channel: str
     last_login_at: dt.datetime | None
     locked_until: dt.datetime | None
     created_at: dt.datetime
@@ -50,12 +61,21 @@ class CreateAdminRequest(BaseModel):
     email: AdminEmail
     display_name: str = Field(min_length=1, max_length=120)
     role: AdminRole = AdminRole.ANALYST
+    # ADR-0035: email the invitation (the link is returned either way), and accept an
+    # address the typo check questioned.
+    send_email: bool = False
+    confirm_domain: bool = False
 
 
 class CreateAdminResponse(BaseModel):
     admin: AdminSummary
     enrollment_url: str
     enrollment_expires_at: dt.datetime
+    # "verified": the domain accepts mail; "unverified": DNS could not say; "skipped":
+    # checks off, or a reserved test domain in development.
+    email_domain: str
+    email_sent: bool
+    email_error: str | None
 
 
 class UpdateAdminRequest(BaseModel):
@@ -64,9 +84,15 @@ class UpdateAdminRequest(BaseModel):
     status: AdminStatus | None = None
 
 
+class EnrollmentTokenRequest(BaseModel):
+    send_email: bool = False
+
+
 class EnrollmentTokenResponse(BaseModel):
     url: str
     expires_at: dt.datetime
+    email_sent: bool = False
+    email_error: str | None = None
 
 
 def _summary(admin: Admin, last_login: dt.datetime | None = None) -> AdminSummary:
@@ -78,6 +104,10 @@ def _summary(admin: Admin, last_login: dt.datetime | None = None) -> AdminSummar
         status=admin.status,
         totp_enrolled=admin.totp_enrolled,
         telegram_verified=admin.telegram_verified_at is not None,
+        email_verified=admin.email_verified_at is not None,
+        email_bounced=admin.email_bounced_at is not None,
+        email_bounce_reason=admin.email_bounce_reason,
+        recovery_channel=admin.recovery_channel,
         last_login_at=last_login,
         locked_until=admin.locked_until,
         created_at=admin.created_at,
@@ -110,7 +140,12 @@ async def list_admins(principal: OwnerPrincipal, db: DbSession) -> list[AdminSum
     description=(
         "Creates a pending account and returns a one-time enrollment URL. **No password "
         "is ever set here** -- the invitee sets their own through the link, so no "
-        "default password exists and an owner cannot impersonate a colleague."
+        "default password exists and an owner cannot impersonate a colleague.\n\n"
+        "The address is checked first (ADR-0035): its syntax, a throwaway-mailbox "
+        "service, a likely typo of a common mail domain (`LIKELY_TYPO`, overridden by "
+        "`confirm_domain`), and DNS -- the domain, at any depth of subdomain, must exist "
+        "and accept mail. With `send_email`, the invitation is also emailed; finishing "
+        "enrolment from that email verifies the address."
     ),
 )
 async def create_admin(
@@ -122,14 +157,21 @@ async def create_admin(
 ) -> CreateAdminResponse:
     from tracelet.errors import FieldError  # noqa: PLC0415 - avoids an import cycle
 
-    if await get_by_email(db, payload.email) is not None:
+    checked = await emailcheck.check_address(
+        payload.email, settings=settings, confirm_domain=payload.confirm_domain
+    )
+    if payload.send_email:
+        # Before anything is written: a 4xx still commits the request (E11), so a refusal
+        # after the insert would leave an account whose invitation never went out.
+        await _limit_invites(db, principal.admin.id)
+    if await get_by_email(db, checked.address) is not None:
         raise ValidationFailed(
             "An admin with this address already exists.",
             errors=[FieldError(field="email", code="ALREADY_EXISTS", message="Already in use.")],
         )
 
     admin = Admin(
-        email=payload.email,
+        email=checked.address,
         display_name=payload.display_name,
         role=payload.role,
         status=AdminStatus.PENDING_ENROLLMENT,
@@ -154,11 +196,34 @@ async def create_admin(
         trace_id=getattr(request.state, "trace_id", None),
         detail={"role": payload.role.value},
     )
+    outcome = channels.InvitationOutcome(sent=False, error=None)
+    if payload.send_email:
+        outcome = await channels.send_invitation(
+            db,
+            settings,
+            admin=admin,
+            enrollment_url=offer.url,
+            inviter=principal.admin,
+            hours=int(ENROLLMENT_TTL.total_seconds() // 3600),
+            trace_id=getattr(request.state, "trace_id", None),
+        )
     return CreateAdminResponse(
         admin=_summary(admin),
         enrollment_url=offer.url,
         enrollment_expires_at=offer.expires_at,
+        email_domain=checked.dns,
+        email_sent=outcome.sent,
+        email_error=outcome.error,
     )
+
+
+async def _limit_invites(db: DbSession, owner_id: uuid.UUID) -> None:
+    decision = await gcra.check(db, key=str(owner_id), limit=gcra.INVITE_EMAIL_PER_ADMIN)
+    if not decision.allowed:
+        raise RateLimited(
+            "Too many invitations sent by email. Try again later.",
+            retry_after=decision.retry_after_seconds,
+        )
 
 
 @router.get("/{admin_id}", response_model=AdminSummary, summary="One admin")
@@ -348,8 +413,12 @@ async def new_enrollment_token(
     principal: OwnerPrincipal,
     db: DbSession,
     settings: Config,
+    payload: EnrollmentTokenRequest | None = None,
 ) -> EnrollmentTokenResponse:
     target = await get_by_id(db, _parse_uuid(admin_id))
+    send_email = payload is not None and payload.send_email
+    if send_email:
+        await _limit_invites(db, principal.admin.id)
     offer = await issue_enrollment_token(
         db,
         settings,
@@ -357,7 +426,23 @@ async def new_enrollment_token(
         created_by=principal.admin.id,
         trace_id=getattr(request.state, "trace_id", None),
     )
-    return EnrollmentTokenResponse(url=offer.url, expires_at=offer.expires_at)
+    outcome = channels.InvitationOutcome(sent=False, error=None)
+    if send_email:
+        outcome = await channels.send_invitation(
+            db,
+            settings,
+            admin=target,
+            enrollment_url=offer.url,
+            inviter=principal.admin,
+            hours=int(ENROLLMENT_TTL.total_seconds() // 3600),
+            trace_id=getattr(request.state, "trace_id", None),
+        )
+    return EnrollmentTokenResponse(
+        url=offer.url,
+        expires_at=offer.expires_at,
+        email_sent=outcome.sent,
+        email_error=outcome.error,
+    )
 
 
 # ---------------------------------------------------------------------------

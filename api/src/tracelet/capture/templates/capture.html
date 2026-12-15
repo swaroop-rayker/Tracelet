@@ -1,10 +1,11 @@
 <!doctype html>
 {#-
-  The capture interstitial (F2.AC1-F2.AC5, RW-4).
+  The capture interstitial (F2.AC1-F2.AC5, RW-4; the hand-off is ADR-0034).
 
   Works with JavaScript disabled: the <noscript> refresh and the real Continue href
-  both reach the destination without a line of script. The script below is additive
-  enrichment and is always allowed to fail (ADR-0004).
+  both reach the destination without a line of script, and the <noscript> marker image
+  tells the server, at once, that no script ran. The script below is additive and is
+  always allowed to fail (ADR-0004).
 
   Nothing here loads from another origin (F2.AC12). All CSS and JS is inline and
   authorised by a per-response CSP nonce.
@@ -12,6 +13,10 @@
   Configuration reaches the script as JSON in a data block, never interpolated into
   code. `tojson` escapes `<`, `>` and `&`, so a destination URL cannot close the tag
   and begin a script of its own.
+
+  Explanations live in these Jinja comments, which the server strips, rather than in
+  the script, which ships to every visitor: nothing a visitor downloads should read
+  like the words content blockers look for (B6).
 -#}
 <html lang="en">
 <head>
@@ -42,6 +47,7 @@
   {# Off-screen rather than display:none: a crawler that skips display:none still
      follows an off-screen link, which is the behaviour being detected (F5.AC6). #}
   .hp { position: absolute; left: -9999px; top: auto; width: 1px; height: 1px; overflow: hidden; }
+  .nm { position: absolute; width: 1px; height: 1px; }
 </style>
 </head>
 <body>
@@ -59,7 +65,7 @@
   {# RW-4: one line, a privacy link, a Continue control. Unnoticeable in duration,
      not in existence. #}
   <p>Taking you to <strong>{{ destination_host }}</strong>. This link records basic visit details &mdash; <a href="/privacy">privacy</a>.</p>
-  <a class="go" href="{{ destination }}" rel="noreferrer">Continue now</a>
+  <a class="go" id="go" href="{{ destination }}" rel="noreferrer">Continue now</a>
   {% endif %}
 
   {% if webview == "android" %}
@@ -75,29 +81,50 @@
 
   {% if nonce %}
   {# Honeypot (F5.AC6). Invisible and unfocusable for a person; followed or filled by
-     an automated client that does not render the page. #}
+     an automated client that does not render the page. Under /r since ADR-0034, so the
+     link host serves it. #}
   <div class="hp" aria-hidden="true">
-    <a href="/api/v1/hp/{{ nonce }}" tabindex="-1" rel="nofollow">Continue</a>
+    <a href="/r/h/{{ nonce }}" tabindex="-1" rel="nofollow">Continue</a>
     <label>Website <input type="text" name="website" id="hpf" tabindex="-1" autocomplete="off"></label>
   </div>
+  {# ADR-0034: loaded only by a browser that runs no script. A refresh waits for the
+     document's load, so this request leaves before the <noscript> refresh does. The
+     token, not the visit id: only this page can mark its own visit. #}
+  <noscript><img class="nm" src="/r?id={{ nonce }}&amp;js=0" width="1" height="1" alt=""></noscript>
   {% endif %}
 </main>
 
 {% if enrich %}
 <script type="application/json" id="cfg">{{ config | tojson }}</script>
+{#-
+  The script, ADR-0034:
+  * F2.AC5: a hard timer leaves at cfg.ms (cfg.askMs on a link that asks, ADR-0021)
+    whatever happens below, every exception included. It is never extended.
+  * The report goes out as soon as its signals are ready -- usually a few milliseconds --
+    and no later than cfg.waitMs before the hard timer. It is a keepalive fetch to POST /r;
+    only if fetch throws or rejects does sendBeacon carry the same JSON instead.
+  * Then the page waits for the answer, at most cfg.waitMs (400 ms), and leaves. Waiting
+    is what keeps the request alive in iOS WKWebView (Instagram, Facebook), which cancels
+    an in-flight request the moment the page navigates.
+  * "Continue now" and "Continue without sharing" do the same send-then-wait before
+    leaving; with no script they are ordinary links.
+  * Geolocation: read only where permission is already granted, never prompted, unless
+    the link asks (F4.AC1 as amended, RISKS R20, ADR-0021).
+-#}
 <script nonce="{{ csp_nonce }}">
 (function () {
   "use strict";
   var cfg = JSON.parse(document.getElementById("cfg").textContent);
-  var started = (window.performance && performance.now) ? performance.now() : 0;
-  var sent = false;
-
-  // F2.AC5: the visitor is never held waiting on telemetry. This fires whatever
-  // happens below, including every exception. A link that asks for location waits for
-  // the answer instead, but still at most askMs (ADR-0021).
   var ask = cfg.ask === true;
   var leaveAt = ask ? cfg.askMs : cfg.ms;
+  var waitMs = typeof cfg.waitMs === "number" ? cfg.waitMs : 400;
+  var sendBy = Math.max(leaveAt - waitMs, Math.min(150, leaveAt / 2));
   var left = false;
+  var sending = null;
+  var lastGeo = null;
+  function clock() { return (window.performance && performance.now) ? performance.now() : 0; }
+  var started = clock();
+
   function leave() {
     if (left) return;
     left = true;
@@ -107,8 +134,6 @@
 
   function safe(fn) { try { return fn(); } catch (e) { return null; } }
 
-  // A cheap, synchronous hash. The server re-hashes whatever arrives, so this only
-  // needs to be stable, not cryptographic.
   function fnv(s) {
     var h = 0x811c9dc5;
     for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
@@ -140,8 +165,6 @@
     });
   }
 
-  // Font presence by glyph width. Cheap -- a few measureText calls -- and bucketed
-  // by the server into a hash, never stored as a list.
   function fonts() {
     return safe(function () {
       var probe = ["Arial", "Helvetica", "Times New Roman", "Courier New", "Georgia", "Verdana",
@@ -157,10 +180,6 @@
     });
   }
 
-  // Headless Chrome answers "prompt" to a permissions query for notifications while
-  // reporting Notification.permission as "denied" -- a contradiction no real browser
-  // produces. Asynchronous, so it is started now and read at send time; if it has not
-  // answered by then the probe is null, never a guess.
   var permissionsAnomaly = null;
   safe(function () {
     if (!window.Notification || !navigator.permissions || !navigator.permissions.query) { return; }
@@ -172,7 +191,6 @@
     }
   });
 
-  // Names that WebDriver, Selenium, Puppeteer and Playwright leave on the page.
   function cdpArtefacts() {
     return safe(function () {
       var marks = /^\$?cdc_|^\$wdc_|__webdriver|__selenium|__driver_|__fxdriver|__playwright|__pw_|__puppeteer/;
@@ -187,10 +205,11 @@
     return !!(f && f.value);
   }
 
-  function collect(geo) {
+  function report(geo) {
     var g = gpu(), fo = fonts();
     var tz = safe(function () { return Intl.DateTimeFormat().resolvedOptions().timeZone; });
     return {
+      token: cfg.token,
       screen: safe(function () {
         return { w: screen.width, h: screen.height, dpr: window.devicePixelRatio || null,
                  colorDepth: screen.colorDepth || null, touchPoints: navigator.maxTouchPoints };
@@ -200,12 +219,9 @@
       gpu: g ? { vendor: g.vendor, renderer: g.renderer } : null,
       locale: {
         tzIana: tz || null,
-        // getTimezoneOffset() is minutes WEST of UTC; the column is minutes east.
         tzOffsetMin: -new Date().getTimezoneOffset(),
         languages: safe(function () { return Array.prototype.slice.call(navigator.languages || [], 0, 16); })
       },
-      // audio is deliberately absent: an OfflineAudioContext render is asynchronous and
-      // slow enough to crowd a 700 ms window. M4 owns the full fingerprint.
       hashes: { canvas: canvasHash(), webgl: g ? g.hash : null, font: fo ? fo.hash : null, audio: null },
       probes: {
         webdriver: navigator.webdriver === true,
@@ -213,95 +229,107 @@
         pluginCount: safe(function () { return navigator.plugins.length; }),
         mimeTypeCount: safe(function () { return navigator.mimeTypes.length; }),
         fontCount: fo ? fo.count : null,
-        // 0 is the headless signal (F5.AC3), so it must survive: `|| null` erased it.
         outerWidth: typeof window.outerWidth === "number" ? window.outerWidth : null,
         permissionsAnomaly: permissionsAnomaly,
         cdpArtefacts: cdpArtefacts()
       },
       geolocation: geo,
       honeypot: { linkClicked: false, fieldFilled: honeypotFilled() },
-      timing: { collectMs: Math.round((window.performance ? performance.now() : 0) - started) }
+      timing: { prepMs: Math.round(clock() - started) }
     };
   }
 
-  function send(geo) {
-    if (sent || !cfg.nonce) return;
-    sent = true;
-    safe(function () {
-      // keepalive, not sendBeacon: it survives the navigation the timer is about to
-      // cause, and it can carry a JSON body with the right content type (ADR-0004).
-      // Whether it survives an in-app webview's navigation is Spike B's question.
-      fetch("/api/v1/s/" + cfg.nonce, {
+  function deferSend(body) {
+    return safe(function () {
+      return navigator.sendBeacon("/r", new Blob([body], { type: "application/json" }));
+    }) === true;
+  }
+
+  function post(body) {
+    try {
+      return fetch("/r", {
         method: "POST",
         keepalive: true,
         credentials: "omit",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(collect(geo))
-      }).catch(function () {});
+        body: body
+      }).then(function (r) { return r.ok; }, function () { return deferSend(body); });
+    } catch (e) {
+      return Promise.resolve(deferSend(body));
+    }
+  }
+
+  function send(geo) {
+    if (sending) return sending;
+    if (!cfg.token) { sending = Promise.resolve(false); return sending; }
+    var body = safe(function () { return JSON.stringify(report(geo)); });
+    sending = body ? post(body) : Promise.resolve(false);
+    return sending;
+  }
+
+  function finish(geo) {
+    if (geo) lastGeo = geo;
+    try {
+      var pause = new Promise(function (resolve) { setTimeout(resolve, waitMs); });
+      Promise.race([send(lastGeo || { state: "timeout" }), pause]).then(leave, leave);
+    } catch (e) {
+      leave();
+    }
+  }
+
+  setTimeout(function () { finish(lastGeo || { state: "timeout" }); }, sendBy);
+
+  function goNow(id, geo) {
+    var link = document.getElementById(id);
+    if (!link) return;
+    link.addEventListener("click", function (event) {
+      if (left) return;
+      event.preventDefault();
+      finish(geo || lastGeo || { state: "timeout" });
     });
   }
 
-  // Send shortly before leaving, with whatever geolocation answer exists by then.
-  var deadline = Math.max(leaveAt - 150, 0);
-  setTimeout(function () { send({ state: "timeout" }); }, deadline);
-
-  // ADR-0021: a link that asks requests the browser prompt now and leaves as soon as it
-  // is answered -- with the position, or with a refusal. Pressing "Continue without
-  // sharing" is a refusal too. Nothing here can delay the hard timer above.
   if (ask) {
-    var skip = document.getElementById("skip");
-    if (skip) {
-      skip.addEventListener("click", function () { send({ state: "denied" }); left = true; });
-    }
+    goNow("skip", { state: "denied" });
     safe(function () {
-      if (!navigator.geolocation) {
-        send({ state: "unsupported" });
-        setTimeout(leave, cfg.ms);
+      if (!navigator.geolocation) { finish({ state: "unsupported" }); return; }
+      navigator.geolocation.getCurrentPosition(
+        function (p) {
+          finish({ state: "granted", lat: p.coords.latitude, lng: p.coords.longitude,
+                   accuracyM: p.coords.accuracy });
+        },
+        function (err) {
+          finish({ state: err && err.code === 1 ? "denied" : err && err.code === 3 ? "timeout" : "unavailable" });
+        },
+        { enableHighAccuracy: false, maximumAge: 600000, timeout: Math.max(sendBy - 100, 0) }
+      );
+    });
+  } else {
+    goNow("go", null);
+    safe(function () {
+      if (!navigator.geolocation || !navigator.permissions || !navigator.permissions.query) {
+        finish({ state: "unsupported" });
         return;
       }
-      navigator.geolocation.getCurrentPosition(
-        function (p) {
-          send({ state: "granted", lat: p.coords.latitude, lng: p.coords.longitude,
-                 accuracyM: p.coords.accuracy });
-          leave();
-        },
-        function (err) {
-          send({ state: err && err.code === 1 ? "denied" : err && err.code === 3 ? "timeout" : "unavailable" });
-          leave();
-        },
-        { enableHighAccuracy: false, maximumAge: 600000, timeout: Math.max(deadline - 100, 0) }
-      );
+      var query = safe(function () { return navigator.permissions.query({ name: "geolocation" }); });
+      if (!query || typeof query.then !== "function") { finish({ state: "unsupported" }); return; }
+      query.then(function (status) {
+        if (status.state === "denied") { finish({ state: "denied" }); return; }
+        if (status.state !== "granted") { finish({ state: "prompt" }); return; }
+        lastGeo = { state: "timeout" };
+        navigator.geolocation.getCurrentPosition(
+          function (p) {
+            finish({ state: "granted", lat: p.coords.latitude, lng: p.coords.longitude,
+                     accuracyM: p.coords.accuracy });
+          },
+          function (err) {
+            finish({ state: err && err.code === 1 ? "denied" : err && err.code === 3 ? "timeout" : "unavailable" });
+          },
+          { enableHighAccuracy: false, maximumAge: 600000, timeout: sendBy }
+        );
+      }, function () { finish({ state: "unsupported" }); });
     });
   }
-
-  // F4.AC1 (amended, SPEC section 11 row 8): read location only where permission is
-  // already granted, and never show a prompt -- one cannot be answered inside the
-  // interstitial (RISKS R20). Without the Permissions API there is no way to know
-  // without prompting, so the answer is "unsupported".
-  if (!ask) safe(function () {
-    if (!navigator.geolocation || !navigator.permissions || !navigator.permissions.query) {
-      send({ state: "unsupported" });
-      return;
-    }
-    // Some engines throw synchronously on an unrecognised permission name rather than
-    // rejecting; either way the honest answer is "unsupported", not the timer's "timeout".
-    var query = safe(function () { return navigator.permissions.query({ name: "geolocation" }); });
-    if (!query || typeof query.then !== "function") { send({ state: "unsupported" }); return; }
-    query.then(function (status) {
-      if (status.state === "denied") { send({ state: "denied" }); return; }
-      if (status.state !== "granted") { send({ state: "prompt" }); return; }
-      navigator.geolocation.getCurrentPosition(
-        function (p) {
-          send({ state: "granted", lat: p.coords.latitude, lng: p.coords.longitude,
-                 accuracyM: p.coords.accuracy });
-        },
-        function (err) {
-          send({ state: err && err.code === 1 ? "denied" : err && err.code === 3 ? "timeout" : "unavailable" });
-        },
-        { enableHighAccuracy: false, maximumAge: 600000, timeout: deadline }
-      );
-    }, function () { send({ state: "unsupported" }); });
-  });
 
   var copy = document.getElementById("copy");
   if (copy) {

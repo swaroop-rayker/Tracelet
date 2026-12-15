@@ -40,6 +40,7 @@ from tracelet.inference.types import InferenceSource
 
 __all__ = [
     "AsnType",
+    "CaptureMode",
     "Classification",
     "ConnectionClass",
     "ConsentState",
@@ -139,6 +140,18 @@ class GeofenceState(enum.StrEnum):
     INSIDE = "inside"
     OUTSIDE = "outside"
     UNDETERMINED = "undetermined"
+
+
+class CaptureMode(enum.StrEnum):
+    """How a visit was enriched (ADR-0034, migration 0019). ``NULL`` while pending and on
+    rate-limited rows."""
+
+    # The page's own report arrived (POST /r, or the legacy /api/v1/s/{nonce}).
+    CLIENT_JS = "client_js"
+    # The sweeper finalised it: server facts and the hints in server_hints only.
+    SERVER_FALLBACK = "server_fallback"
+    # The no-script marker loaded: the browser ran no script at all.
+    JS_BLOCKED = "js_blocked"
 
 
 def pg_enum(py_enum: type[enum.StrEnum], name: str) -> pg.ENUM:
@@ -304,6 +317,11 @@ class Visit(Base):
     request_headers: Mapped[dict[str, str] | None] = mapped_column(pg.JSONB(none_as_null=True))
     # M4: the capture page's headless-browser probes, as reported (migration 0006).
     client_probes: Mapped[dict[str, Any] | None] = mapped_column(pg.JSONB(none_as_null=True))
+    # ADR-0034 (migration 0019): what the request itself said about the device, each value
+    # with its source -- shown when the client's own report is missing, never read by the
+    # classifier or the inference engine.
+    server_hints: Mapped[dict[str, Any] | None] = mapped_column(pg.JSONB(none_as_null=True))
+    capture_mode: Mapped[CaptureMode | None] = mapped_column(pg_enum(CaptureMode, "capture_mode"))
 
     # --- location (M3) ------------------------------------------------------
     consent_state: Mapped[ConsentState] = mapped_column(

@@ -75,16 +75,68 @@ _CRAWLERS: Final[tuple[tuple[str, str], ...]] = (
     ("petalbot", "huawei"),
 )
 
+# AI crawlers and AI assistants fetching a page for a user (ADR-0037), by the user-agent
+# tokens their operators publish. Checked before the list above, so each is named for
+# what it is. Automated either way -- a model reading the link, not a person -- so they
+# are crawlers: never notified (F7.AC1), listed under Automated traffic with their name.
+# An agent that drives a real browser with a browser's user agent is not visible here;
+# the classifier's other rules are what can see it.
+_AI_AGENTS: Final[tuple[tuple[str, str], ...]] = (
+    ("chatgpt-user", "openai"),
+    ("oai-searchbot", "openai"),
+    ("gptbot", "openai"),
+    ("claude-user", "anthropic"),
+    ("claude-searchbot", "anthropic"),
+    ("claudebot", "anthropic"),
+    ("claude-web", "anthropic"),
+    ("anthropic-ai", "anthropic"),
+    ("perplexity-user", "perplexity"),
+    ("perplexitybot", "perplexity"),
+    ("mistralai-user", "mistral"),
+    ("duckassistbot", "duckduckgo"),
+    ("google-cloudvertexbot", "google"),
+    ("googleother", "google"),
+    ("meta-externalfetcher", "facebook"),
+    ("amazonbot", "amazon"),
+    ("ccbot", "commoncrawl"),
+    ("cohere-training-data-crawler", "cohere"),
+    ("cohere-ai", "cohere"),
+    ("ai2bot", "ai2"),
+    ("youbot", "you.com"),
+    ("diffbot", "diffbot"),
+    ("timpibot", "timpi"),
+    ("imagesiftbot", "imagesift"),
+    ("webzio-extended", "webz.io"),
+    ("omgilibot", "webz.io"),
+    ("pangubot", "huawei"),
+    ("kangaroo bot", "kangaroo"),
+    ("firecrawlagent", "firecrawl"),
+    ("brightbot", "brightdata"),
+)
+
 # WhatsApp's preview fetcher is "WhatsApp/2.23.20.0 A" -- no browser token at all. A
 # person opening a link from WhatsApp uses their real browser, so a bare WhatsApp UA
 # is always the fetcher.
 _WHATSAPP_FETCHER = re.compile(r"^whatsapp/[\d.]+", re.IGNORECASE)
 
 
-def crawler_name(user_agent: str | None) -> str | None:
-    """The preview fetcher this UA belongs to, or ``None`` for anything else."""
+def ai_agent_name(user_agent: str | None) -> str | None:
+    """The AI crawler or assistant this UA belongs to (ADR-0037), or ``None``."""
     if not user_agent:
         return None
+    lowered = user_agent.lower()
+    for needle, name in _AI_AGENTS:
+        if needle in lowered:
+            return name
+    return None
+
+
+def crawler_name(user_agent: str | None) -> str | None:
+    """The preview fetcher or AI agent this UA belongs to, or ``None`` for anything else."""
+    if not user_agent:
+        return None
+    if (agent := ai_agent_name(user_agent)) is not None:
+        return agent
     lowered = user_agent.lower()
     for needle, name in _CRAWLERS:
         if needle in lowered:

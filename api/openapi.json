@@ -119,6 +119,25 @@
             "title": "Email",
             "type": "string"
           },
+          "email_bounce_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email Bounce Reason"
+          },
+          "email_bounced": {
+            "title": "Email Bounced",
+            "type": "boolean"
+          },
+          "email_verified": {
+            "title": "Email Verified",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -147,6 +166,10 @@
             ],
             "title": "Locked Until"
           },
+          "recovery_channel": {
+            "title": "Recovery Channel",
+            "type": "string"
+          },
           "role": {
             "$ref": "#/components/schemas/AdminRole"
           },
@@ -170,6 +193,10 @@
           "status",
           "totp_enrolled",
           "telegram_verified",
+          "email_verified",
+          "email_bounced",
+          "email_bounce_reason",
+          "recovery_channel",
           "last_login_at",
           "locked_until",
           "created_at"
@@ -442,6 +469,15 @@
         "title": "AttemptOut",
         "type": "object"
       },
+      "Audience": {
+        "description": "The Visits page's two sections (ADR-0037). Raw-only, like every field no rollup is\nkeyed on.",
+        "enum": [
+          "people",
+          "automated"
+        ],
+        "title": "Audience",
+        "type": "string"
+      },
       "AuthorOut": {
         "properties": {
           "id": {
@@ -458,6 +494,32 @@
           "name"
         ],
         "title": "AuthorOut",
+        "type": "object"
+      },
+      "AutomationBlock": {
+        "description": "What makes an automated visit automated (ADR-0037), for the Automated traffic\nsection: an AI agent or crawler by name, a hosting network or Tor by its operator, or\nthe heaviest rule behind a bot, spam or spoofed verdict.",
+        "properties": {
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "kind",
+          "name"
+        ],
+        "title": "AutomationBlock",
         "type": "object"
       },
       "BackupKind": {
@@ -1487,6 +1549,11 @@
       },
       "CreateAdminRequest": {
         "properties": {
+          "confirm_domain": {
+            "default": false,
+            "title": "Confirm Domain",
+            "type": "boolean"
+          },
           "display_name": {
             "maxLength": 120,
             "minLength": 1,
@@ -1503,6 +1570,11 @@
           "role": {
             "$ref": "#/components/schemas/AdminRole",
             "default": "analyst"
+          },
+          "send_email": {
+            "default": false,
+            "title": "Send Email",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1517,6 +1589,25 @@
           "admin": {
             "$ref": "#/components/schemas/AdminSummary"
           },
+          "email_domain": {
+            "title": "Email Domain",
+            "type": "string"
+          },
+          "email_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email Error"
+          },
+          "email_sent": {
+            "title": "Email Sent",
+            "type": "boolean"
+          },
           "enrollment_expires_at": {
             "format": "date-time",
             "title": "Enrollment Expires At",
@@ -1530,7 +1621,10 @@
         "required": [
           "admin",
           "enrollment_url",
-          "enrollment_expires_at"
+          "enrollment_expires_at",
+          "email_domain",
+          "email_sent",
+          "email_error"
         ],
         "title": "CreateAdminResponse",
         "type": "object"
@@ -2000,6 +2094,28 @@
             ],
             "title": "Device Memory Gb"
           },
+          "dpr": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dpr"
+          },
+          "dpr_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dpr Source"
+          },
           "gpu_renderer": {
             "anyOf": [
               {
@@ -2014,6 +2130,53 @@
           "is_inapp_webview": {
             "title": "Is Inapp Webview",
             "type": "boolean"
+          },
+          "languages": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Languages"
+          },
+          "languages_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Languages Source"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "model_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Source"
           },
           "os": {
             "anyOf": [
@@ -2037,6 +2200,39 @@
             ],
             "title": "Screen"
           },
+          "screen_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Screen Source"
+          },
+          "timezone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone"
+          },
+          "timezone_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timezone Source"
+          },
           "webview_host": {
             "anyOf": [
               {
@@ -2056,6 +2252,15 @@
           "is_inapp_webview",
           "webview_host",
           "screen",
+          "screen_source",
+          "dpr",
+          "dpr_source",
+          "model",
+          "model_source",
+          "timezone",
+          "timezone_source",
+          "languages",
+          "languages_source",
           "cpu_cores",
           "device_memory_gb",
           "gpu_renderer"
@@ -2256,8 +2461,36 @@
         "title": "Drift",
         "type": "object"
       },
+      "EmailVerifyConfirm": {
+        "properties": {
+          "token": {
+            "maxLength": 256,
+            "minLength": 16,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "EmailVerifyConfirm",
+        "type": "object"
+      },
       "EnrollRequest": {
         "properties": {
+          "email_token": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email Token"
+          },
           "password": {
             "maxLength": 512,
             "minLength": 1,
@@ -2315,8 +2548,35 @@
         "title": "EnrollResponse",
         "type": "object"
       },
+      "EnrollmentTokenRequest": {
+        "properties": {
+          "send_email": {
+            "default": false,
+            "title": "Send Email",
+            "type": "boolean"
+          }
+        },
+        "title": "EnrollmentTokenRequest",
+        "type": "object"
+      },
       "EnrollmentTokenResponse": {
         "properties": {
+          "email_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email Error"
+          },
+          "email_sent": {
+            "default": false,
+            "title": "Email Sent",
+            "type": "boolean"
+          },
           "expires_at": {
             "format": "date-time",
             "title": "Expires At",
@@ -4923,12 +5183,47 @@
             "title": "Email",
             "type": "string"
           },
+          "email_available": {
+            "title": "Email Available",
+            "type": "boolean"
+          },
+          "email_bounce_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email Bounce Reason"
+          },
+          "email_bounced": {
+            "title": "Email Bounced",
+            "type": "boolean"
+          },
+          "email_verified": {
+            "title": "Email Verified",
+            "type": "boolean"
+          },
           "health_refresh_seconds": {
             "title": "Health Refresh Seconds",
             "type": "integer"
           },
           "id": {
             "title": "Id",
+            "type": "string"
+          },
+          "link_base_url": {
+            "title": "Link Base Url",
+            "type": "string"
+          },
+          "recovery_channel": {
+            "enum": [
+              "telegram",
+              "email"
+            ],
+            "title": "Recovery Channel",
             "type": "string"
           },
           "recovery_codes_remaining": {
@@ -4951,8 +5246,16 @@
             "title": "Session Id",
             "type": "string"
           },
+          "signin_alerts": {
+            "title": "Signin Alerts",
+            "type": "boolean"
+          },
           "status": {
             "$ref": "#/components/schemas/AdminStatus"
+          },
+          "telegram_available": {
+            "title": "Telegram Available",
+            "type": "boolean"
           },
           "telegram_verified": {
             "title": "Telegram Verified",
@@ -4986,7 +5289,15 @@
           "csrf_token",
           "session_id",
           "session_expires_at",
-          "reporting_tz"
+          "reporting_tz",
+          "email_verified",
+          "email_bounced",
+          "email_bounce_reason",
+          "recovery_channel",
+          "signin_alerts",
+          "email_available",
+          "telegram_available",
+          "link_base_url"
         ],
         "title": "MeResponse",
         "type": "object"
@@ -5753,6 +6064,32 @@
               }
             ],
             "title": "Health Refresh Seconds"
+          },
+          "recovery_channel": {
+            "anyOf": [
+              {
+                "enum": [
+                  "telegram",
+                  "email"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery Channel"
+          },
+          "signin_alerts": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signin Alerts"
           },
           "theme": {
             "anyOf": [
@@ -8204,6 +8541,16 @@
       },
       "VisitDetail": {
         "properties": {
+          "automation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutomationBlock"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "bot_score": {
             "anyOf": [
               {
@@ -8221,6 +8568,17 @@
             },
             "title": "Candidates",
             "type": "array"
+          },
+          "capture_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capture Mode"
           },
           "classification": {
             "$ref": "#/components/schemas/Classification"
@@ -8247,6 +8605,18 @@
           },
           "device": {
             "$ref": "#/components/schemas/DeviceBlock"
+          },
+          "fallback": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fallback"
           },
           "finalized_at": {
             "anyOf": [
@@ -8402,6 +8772,10 @@
               }
             ],
             "title": "Visitor Id"
+          },
+          "vpn_person": {
+            "title": "Vpn Person",
+            "type": "boolean"
           }
         },
         "required": [
@@ -8419,6 +8793,9 @@
           "geofence",
           "visitor_id",
           "is_returning",
+          "capture_mode",
+          "vpn_person",
+          "automation",
           "finalized_at",
           "trace_id",
           "classifier_version",
@@ -8427,6 +8804,7 @@
           "signals",
           "candidates",
           "client",
+          "fallback",
           "request",
           "referer",
           "utm",
@@ -8507,6 +8885,16 @@
       },
       "VisitSummary": {
         "properties": {
+          "automation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutomationBlock"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "bot_score": {
             "anyOf": [
               {
@@ -8517,6 +8905,17 @@
               }
             ],
             "title": "Bot Score"
+          },
+          "capture_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capture Mode"
           },
           "classification": {
             "$ref": "#/components/schemas/Classification"
@@ -8592,6 +8991,10 @@
               }
             ],
             "title": "Visitor Id"
+          },
+          "vpn_person": {
+            "title": "Vpn Person",
+            "type": "boolean"
           }
         },
         "required": [
@@ -8608,7 +9011,10 @@
           "device",
           "geofence",
           "visitor_id",
-          "is_returning"
+          "is_returning",
+          "capture_mode",
+          "vpn_person",
+          "automation"
         ],
         "title": "VisitSummary",
         "type": "object"
@@ -8713,7 +9119,7 @@
         ]
       },
       "post": {
-        "description": "Creates a pending account and returns a one-time enrollment URL. **No password is ever set here** -- the invitee sets their own through the link, so no default password exists and an owner cannot impersonate a colleague.",
+        "description": "Creates a pending account and returns a one-time enrollment URL. **No password is ever set here** -- the invitee sets their own through the link, so no default password exists and an owner cannot impersonate a colleague.\n\nThe address is checked first (ADR-0035): its syntax, a throwaway-mailbox service, a likely typo of a common mail domain (`LIKELY_TYPO`, overridden by `confirm_domain`), and DNS -- the domain, at any depth of subdomain, must exist and accept mail. With `send_email`, the invitation is also emailed; finishing enrolment from that email verifies the address.",
         "operationId": "create_admin_api_v1_admins_post",
         "requestBody": {
           "content": {
@@ -8894,6 +9300,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/EnrollmentTokenRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
         "responses": {
           "201": {
             "content": {
@@ -9024,6 +9447,22 @@
               "default": false,
               "title": "Include Automated",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "audience",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Audience"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Audience"
             }
           },
           {
@@ -9514,6 +9953,22 @@
           },
           {
             "in": "query",
+            "name": "audience",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Audience"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Audience"
+            }
+          },
+          {
+            "in": "query",
             "name": "country_code",
             "required": false,
             "schema": {
@@ -9975,6 +10430,22 @@
               "default": false,
               "title": "Include Automated",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "audience",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Audience"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Audience"
             }
           },
           {
@@ -10441,6 +10912,22 @@
               "default": false,
               "title": "Include Automated",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "audience",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Audience"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Audience"
             }
           },
           {
@@ -10923,6 +11410,22 @@
           },
           {
             "in": "query",
+            "name": "audience",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Audience"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Audience"
+            }
+          },
+          {
+            "in": "query",
             "name": "country_code",
             "required": false,
             "schema": {
@@ -11384,6 +11887,22 @@
               "default": false,
               "title": "Include Automated",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "audience",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Audience"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Audience"
             }
           },
           {
@@ -11850,6 +12369,22 @@
               "default": false,
               "title": "Include Automated",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "audience",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Audience"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Audience"
             }
           },
           {
@@ -12332,6 +12867,22 @@
           },
           {
             "in": "query",
+            "name": "audience",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Audience"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Audience"
+            }
+          },
+          {
+            "in": "query",
             "name": "country_code",
             "required": false,
             "schema": {
@@ -12810,6 +13361,22 @@
           },
           {
             "in": "query",
+            "name": "audience",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Audience"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Audience"
+            }
+          },
+          {
+            "in": "query",
             "name": "country_code",
             "required": false,
             "schema": {
@@ -13272,6 +13839,22 @@
               "default": false,
               "title": "Include Automated",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "audience",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Audience"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Audience"
             }
           },
           {
@@ -13742,6 +14325,22 @@
           },
           {
             "in": "query",
+            "name": "audience",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Audience"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Audience"
+            }
+          },
+          {
+            "in": "query",
             "name": "country_code",
             "required": false,
             "schema": {
@@ -14204,6 +14803,22 @@
               "default": false,
               "title": "Include Automated",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "audience",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Audience"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Audience"
             }
           },
           {
@@ -14697,6 +15312,22 @@
               "default": false,
               "title": "Include Automated",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "audience",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Audience"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Audience"
             }
           },
           {
@@ -15316,6 +15947,61 @@
         ]
       }
     },
+    "/api/v1/auth/email/verify/confirm": {
+      "post": {
+        "description": "No session needed: the token is the proof. Single use; a token whose address is no longer the account's is refused like an unknown one.",
+        "operationId": "email_verify_confirm_api_v1_auth_email_verify_confirm_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailVerifyConfirm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm an address with the link that was sent to it",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/email/verify/start": {
+      "post": {
+        "description": "Sends a single-use link, valid for 24 hours, to your account's address. Opening the link shows a Confirm button; pressing it verifies the address, so a mail scanner that prefetches links verifies nothing. 503 when email is not configured on this server or the provider cannot be reached.",
+        "operationId": "email_verify_start_api_v1_auth_email_verify_start_post",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Email yourself a link that confirms your address",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
     "/api/v1/auth/enroll": {
       "post": {
         "description": "Sets the first password and returns the TOTP secret plus ten recovery codes. **Returned exactly once** -- neither is retrievable afterwards. The account becomes active only after /totp/confirm proves the authenticator works.",
@@ -15437,7 +16123,7 @@
     },
     "/api/v1/auth/me/preferences": {
       "patch": {
-        "description": "Display only. The theme is semi-dark unless changed (F9.AC16); the timezone is how timestamps are shown to you, not how analytics are bucketed (ADR-0016); the refresh interval is how often System Health polls for you (F10.AC1). Not audited: it changes nothing anyone else sees.",
+        "description": "The theme is semi-dark unless changed (F9.AC16); the timezone is how timestamps are shown to you, not how analytics are bucketed (ADR-0016); the refresh interval is how often System Health polls for you (F10.AC1). Those are display only and not audited. `recovery_channel` (telegram or email) and `signin_alerts` decide where your reset links and sign-in alerts go (ADR-0035): a channel must be verified before it can be chosen, and every change is audited.",
         "operationId": "update_preferences_api_v1_auth_me_preferences_patch",
         "requestBody": {
           "content": {
@@ -15471,7 +16157,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Change your own theme, display timezone or System Health refresh interval",
+        "summary": "Change your own preferences, and where your security messages go",
         "tags": [
           "auth"
         ]
@@ -15650,7 +16336,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Request a reset link over Telegram",
+        "summary": "Request a reset link, by Telegram or email as the account chose",
         "tags": [
           "auth"
         ]
@@ -17901,7 +18587,7 @@
     },
     "/api/v1/s/{nonce}": {
       "post": {
-        "description": "Additive and always allowed to fail -- nothing a visitor sees depends on it (ADR-0004). Authorised by a single-use nonce bound to the visit and the IP prefix, valid for 60 seconds. Every field is optional and every field is a claim: the payload is attacker-controlled by construction.",
+        "description": "Additive and always allowed to fail -- nothing a visitor sees depends on it (ADR-0004). Authorised by a single-use token bound to the visit and the IP prefix, valid for 60 seconds. Every field is optional and every field is a claim: the payload is attacker-controlled by construction.",
         "operationId": "enrich_api_v1_s__nonce__post",
         "parameters": [
           {
@@ -17932,7 +18618,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Client enrichment for one visit",
+        "summary": "Client enrichment for one visit (pages served before ADR-0034)",
         "tags": [
           "capture"
         ]
@@ -18089,7 +18775,7 @@
     },
     "/api/v1/visits": {
       "get": {
-        "description": "Every F9.AC13 filter, composable. Automated traffic -- crawlers, bots and the rest -- is excluded unless include_automated is set, so the default view is people; the exclusion is a flag rather than hidden so that what is being left out stays visible. Location filters match the strict fields only. `search` matches link slug and label, ISP, city, browser, OS and webview host.",
+        "description": "Every F9.AC13 filter, composable. Automated traffic -- crawlers, bots and the rest -- is excluded unless include_automated is set, so the default view is people; the exclusion is a flag rather than hidden so that what is being left out stays visible. `audience=people` or `audience=automated` (ADR-0037) replaces that flag with the Visits page's two sections: people include a datacenter visit whose device was classified human on another visit (`vpn_person`), and automated traffic excludes it. Location filters match the best-guess (advisory) fields (ADR-0018). `search` matches link slug and label, ISP, city, browser, OS and webview host.",
         "operationId": "list_visits_api_v1_visits_get",
         "parameters": [
           {
@@ -18227,6 +18913,22 @@
               "default": false,
               "title": "Include Automated",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "audience",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Audience"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Audience"
             }
           },
           {
@@ -18711,6 +19413,22 @@
               "default": false,
               "title": "Include Automated",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "audience",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Audience"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Audience"
             }
           },
           {
@@ -19219,6 +19937,24 @@
         "summary": "Liveness probe",
         "tags": [
           "health"
+        ]
+      }
+    },
+    "/r": {
+      "post": {
+        "description": "Additive and always allowed to fail -- nothing a visitor sees depends on it (ADR-0004). Authorised by a single-use token bound to the visit and the IP prefix, valid for 60 seconds. Every field is optional and every field is a claim: the payload is attacker-controlled by construction. The page awaits this answer, at most 400 ms, before it leaves (ADR-0034); the token travels in the body as `token`.",
+        "operationId": "handoff_r_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "410": {
+            "description": "Token expired, consumed, or from another network"
+          }
+        },
+        "summary": "The capture page's report for one visit",
+        "tags": [
+          "capture"
         ]
       }
     },

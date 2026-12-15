@@ -47,6 +47,8 @@ class ChallengeKind(enum.StrEnum):
     MFA = "mfa"
     TOTP_CONFIRM = "totp_confirm"
     CHAT_VERIFY = "chat_verify"
+    # ADR-0035: a link sent to the address, whose use proves the mailbox is the admin's.
+    EMAIL_VERIFY = "email_verify"
 
 
 _kind = pg.ENUM(

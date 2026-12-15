@@ -565,7 +565,7 @@ async def persist(
         result.visit_id,
         evaluation,
         reporting_tz=config.reporting_tz,
-        base_url=config.public_base_url,
+        base_url=config.dashboard_base_url,
     )
     if enqueued.queued:
         log.info(

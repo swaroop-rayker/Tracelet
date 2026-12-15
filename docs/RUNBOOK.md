@@ -30,6 +30,8 @@ On the VM, **every compose command uses the production override** without a flag
 | Database, backups, geo databases, certificates, fallback pages | Docker volumes `tracelet_*` | `docker compose down -v` deletes them all |
 | What was deployed when | `/opt/tracelet/.deploy/history` | Time, tag, outcome, and the image digests that actually ran |
 | DuckDNS token | `/etc/tracelet/duckdns.curl` | root, 0600, a curl config |
+| Cloudflare Origin CA certificate and key | `/opt/tracelet/secrets/cf-origin/origin.pem`, `origin.key` | The key 0600 (§8a). In the password manager. Not in any backup |
+| Password pepper, Brevo API key | `/opt/tracelet/.env` (`TRACELET_PASSWORD_PEPPER`, `TRACELET_BREVO_API_KEY`) | Losing the pepper means every admin resets through §9's CLI (ADR-0036) |
 | Host baseline | `/etc/...` files from `deploy/host/` | §7 |
 
 **The password-manager note** holds `.env` and `ip_key`, nothing else. Rules learned in the
@@ -246,7 +248,8 @@ minutes, with the token read from `/etc/tracelet/duckdns.curl` (root, 0600, one 
 `url = "https://www.duckdns.org/update?domains=<name>&token=<token>&ip="`). The last answer
 is in `/var/lib/tracelet/duckdns.last` (`OK` or `KO`).
 
-After a stop and start, expect up to five minutes of a stale name. To force it:
+After a stop and start, expect up to five minutes of a stale name -- and update the two
+Cloudflare records by hand (§8a, the restart rule). To force DuckDNS:
 
 ```bash
 sudo sh -c 'curl -fsS -K /etc/tracelet/duckdns.curl -o /var/lib/tracelet/duckdns.last' && cat /var/lib/tracelet/duckdns.last
@@ -256,12 +259,93 @@ M9.1 (a purchased domain behind Cloudflare) replaces this.
 
 ---
 
+## 8a. Cloudflare: `go.soliton.in` and `tracelet.soliton.in` (ADR-0033)
+
+The DuckDNS name keeps serving throughout; nothing below touches it.
+
+**1. In the Cloudflare dashboard (zone `soliton.in`):**
+- DNS: `go` and `tracelet`, type A, the VM's address, **Proxied**. The address is ephemeral
+  and no static address is reserved, to stay free (RISKS R32): see **the restart rule** below.
+- SSL/TLS → Overview: **Full (strict)**. SSL/TLS → Edge Certificates: Always Use HTTPS on.
+- SSL/TLS → Origin Server → **Create Certificate**: RSA or ECC, hostnames `soliton.in` and
+  `*.soliton.in`, 15 years. Copy the certificate and the private key now: the key is shown once.
+- Rules → Transform Rules → Managed Transforms: **Add visitor location headers** on (gives
+  `cf-timezone`, `cf-ipcity`, `cf-region`, `cf-region-code`).
+- Off, because they rewrite or add to the capture page: Rocket Loader, Email Address
+  Obfuscation, Cloudflare Web Analytics' automatic injection.
+- Leave Authenticated Origin Pulls **off** until Caddy is configured for it (RISKS R31).
+
+**2. On the VM, the certificate and key** (paste each in the browser SSH session, never in a chat):
+```bash
+cd /opt/tracelet && install -d -m 700 secrets/cf-origin
+nano secrets/cf-origin/origin.pem       # the Origin Certificate
+nano secrets/cf-origin/origin.key       # the private key
+chmod 600 secrets/cf-origin/origin.key && chmod 644 secrets/cf-origin/origin.pem
+openssl x509 -in secrets/cf-origin/origin.pem -noout -subject -enddate -ext subjectAltName
+```
+Copy both into the password manager.
+
+**3. `.env` on the VM** (then update the password-manager note, §1):
+```
+TRACELET_EDGE_PROFILE=cloudflare
+TRACELET_LINK_HOST=go.soliton.in
+TRACELET_DASHBOARD_HOST=tracelet.soliton.in
+TRACELET_BEHIND_CLOUDFLARE=true
+TRACELET_PASSWORD_PEPPER=<openssl rand -hex 32>
+```
+
+**4. Deploy** a release that contains ADR-0033 (§3). `tl deploy` runs `caddy validate` with the
+real certificate before restarting anything and refuses a missing host, file or a key that is
+not 0600; Caddy restarts once, for about a second.
+
+**5. Verify, on the VM** (the TLS handshake must succeed; `-k` because the Origin CA is trusted
+by Cloudflare, not by curl):
+```bash
+curl -vk --resolve go.soliton.in:443:127.0.0.1 https://go.soliton.in/r/<slug> -o /dev/null
+curl -vk --resolve tracelet.soliton.in:443:127.0.0.1 https://tracelet.soliton.in/ -o /dev/null
+curl -sk --resolve go.soliton.in:443:127.0.0.1 https://go.soliton.in/login -o /dev/null -w '%{http_code}\n'   # 404
+```
+Then from anywhere: `https://go.soliton.in/r/<slug>` redirects and its visit shows a CF colo;
+`https://tracelet.soliton.in` signs in. Change share links to the new host as they are reposted.
+
+**6. Post-quantum check** (ADR-0036; any OpenSSL 3.5 client, e.g. the api container):
+```bash
+docker compose exec api openssl s_client -connect caddy:443 -servername tracelet.soliton.in \
+  -groups X25519MLKEM768 </dev/null 2>/dev/null | grep -i 'temp key\|group'
+```
+
+### The restart rule (owner decision 2026-12-15: free, manual)
+
+The VM's external address changes **only on a stop and start**. A reboot from inside the VM
+and Google's live migration keep it.
+
+- **Restart the VM with `sudo reboot`**, never Stop then Start in the GCP console.
+- **If it was stopped and started anyway:** find the new address
+  (`gcloud compute instances describe <instance> --zone <zone> --format='get(networkInterfaces[0].accessConfigs[0].natIP)'`),
+  then in Cloudflare → DNS edit the `go` and `tracelet` A records to it. Links on `soliton.in`
+  fail until then (Cloudflare 521/522); DuckDNS re-points itself within five minutes as before.
+
+## 8b. Email (Brevo, ADR-0035)
+
+1. Create a Brevo account (free plan). Senders, Domains → add `soliton.in` and authenticate it:
+   Brevo shows DKIM, SPF and DMARC records to add in Cloudflare DNS (DNS only, not proxied).
+2. Transactional → Settings: turn **open and click tracking off** (click tracking would route
+   every reset and verification token through Brevo's redirector).
+3. SMTP & API → API keys → create one. Optionally restrict it to the VM's address.
+4. `.env`: `TRACELET_EMAIL_PROVIDER=brevo`, `TRACELET_BREVO_API_KEY=…`,
+   `TRACELET_EMAIL_FROM=no-reply@soliton.in`, `TRACELET_EMAIL_FROM_NAME=Tracelet`; restart the
+   api (`docker compose up -d api`).
+5. Settings → Security → Email address → **Send verification link**; confirm from the inbox;
+   then choose the channel and, if wanted, sign-in alerts.
+
+---
+
 ## 9. Break-glass: locked out
 
 In order of preference:
 
 1. **A recovery code** on the sign-in page (10 were shown at enrolment).
-2. **Reset over Telegram** from the sign-in page, if the chat was verified (F8.AC7).
+2. **Reset by Telegram or email** from the sign-in page, if that channel was verified (F8.AC7).
 3. **On the VM**, with shell access only (F8.AC8, audited):
    ```bash
    cd /opt/tracelet && docker compose run --rm cli tracelet admin reset-password --email <owner email>

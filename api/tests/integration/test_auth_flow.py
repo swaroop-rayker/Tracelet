@@ -956,8 +956,12 @@ async def test_a_verified_chat_makes_the_reset_link_deliverable(
     assert "https://localhost/reset?token=" in body
     assert "authenticator" in body, "the message must say the second factor is still needed"
 
-    details = await helpers.audit_details(owner.id, "admin.password_reset_requested")
-    assert details[-1]["delivered"] is True
+    # ADR-0035 (ERRORS E93): the request is answered first and delivered after, so the
+    # request row says where it is going and a second row says whether it arrived.
+    requested = await helpers.audit_details(owner.id, "admin.password_reset_requested")
+    assert requested[-1] == {"channel": "telegram", "delivery": "queued"}
+    delivered = await helpers.audit_details(owner.id, "admin.password_reset_delivered")
+    assert delivered[-1] == {"channel": "telegram", "delivered": True}
     assert await helpers.live_reset_token_count(owner.id) == 1
 
 

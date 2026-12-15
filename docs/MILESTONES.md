@@ -30,7 +30,8 @@ then open the PR (CLAUDE.md section 2).
 | M7.7 | Annotations, saved views, compare, link builder (owner-approved 2026-10-08; Phase D; SPEC §11 row 29, ADR-0023) | M | **[x] done** — merged 2026-10-08 (#12); 8 of 8 items (the owner's phone scan of a link-builder QR code, 2026-10-09, closed the last); CSP 0 in three engines |
 | M8 | Accuracy hardening and ground truth | M | **[x] done** — merged to `main` 2026-10-09 (#13); 5 of 7 items, S10 not applicable; **carried forward as ongoing labelling** (no code left): 30+ labels across the networks (8 so far, Hubballi: Jio mobile, Airtel Wi-Fi, two with a VPN) and per-source down-weighting, which waits for those labels; F4.AC13 amended as interim targets until about 30 labels (SPEC §11 row 32); accuracy by replay (ADR-0024), development tunnel trust (ADR-0025, row 31); the real-label CI gate passes; CSP 0 in three engines; bugs E76–E77 |
 | M9 | Production hardening and deploy | M | **[x] done** — on the free subdomain (SPEC §11 row 33); every item ticked: load test and drills on the e2-micro, live CSP in three engines, the restore drill (production wiped and rebuilt from a download and the owner's note, every `ip_enc` readable), SC1 walked on production, SC2 from a fresh clone, SC4; ADRs 0026–0032, SPEC rows 35–38, bugs E78–E89, `docs/RUNBOOK.md`; residual R30; "Processing…" for visits not yet inferred; "Manage saved views" in the sidebar. Production runs `4508ed862036` |
-| M9.1 | Purchased domain behind Cloudflare (SPEC §11 row 33) | S | [ ] — waits for a domain |
+| M9.1 | Purchased domain behind Cloudflare (SPEC §11 row 33) | S | [~] — `soliton.in` bought; split hosts built and checked locally (ADR-0033, M9.2); the real-edge checks wait for the deploy |
+| M9.2 | Split hosts, capture handoff v2, email channel, automated traffic (owner-requested 2026-12-15; SPEC §11 rows 41–45; ADR-0033–0037) | L | [~] — built and tested locally; deploy and the security audit to come |
 
 **Spikes (run during M0/M1, before the milestones that depend on them):**
 
@@ -1279,6 +1280,36 @@ F14.AC2, F14.AC3, NFR1.AC1–NFR1.AC5, NFR2 (AC2–AC3 at the direct-origin figu
 - [ ] Search Console registered; Safe Browsing review submitted; outcome recorded in RISKS R8
       **whatever it is**
 - [ ] Docs reconciled (ADR-0012's two paths, the runbook's DNS section)
+
+## M9.2 — Split hosts, capture handoff v2, email channel, automated traffic · size L
+
+**Goal:** the owner's request of 2026-12-15, in one change: serve `go.soliton.in` (capture only)
+and `tracelet.soliton.in` behind Cloudflare and end Error 525; stop losing the client report in
+Instagram's in-app browser and show what the request says when it is lost; email as a second
+account channel with verified addresses; automated traffic in its own section of Visits.
+**F/AC-IDs:** F13.AC9, F2.AC4, F2.AC8, F3.AC8, F8.AC1, F8.AC7, F8.AC17–AC21, F9.AC28, C6
+**ADRs:** 0033, 0034, 0035, 0036, 0037
+
+**Done checklist**
+- [x] ADRs 0033–0037 written before the code; SPEC §11 rows 41–45
+- [x] Caddy edge profile `cloudflare`: link host capture-only, dashboard host, Origin CA
+      certificate, non-Cloudflare peers refused, `remote_ip` out of the log; `tl deploy` validates
+      first; DuckDNS unchanged; the ranges equal `net.py`'s (unit test)
+- [x] App: link and dashboard hosts, CSRF origins (and E94), the link-host gate, share URLs
+- [x] Capture: `POST /r`, awaited send (≤ 400 ms), `sendBeacon` fallback, no-script marker,
+      `/r/h/` honeypot, `Accept-CH`; `server_hints` and `capture_mode` (migration 0019)
+- [x] Visits: `audience`, `vpn_person`, `automation`; AI agents named; Automated traffic section;
+      device-and-capture card with sources
+- [x] Email: Brevo and the development file sink; address checks; verification; invitations by
+      email; channel choice; sign-in alerts; delivery check and bounces (migration 0020); reset
+      delivered after the response (E93)
+- [x] Passwords: pepper with rotation and upgrade at sign-in; new rules and breach check; meter
+- [x] Unit, integration and vitest suites green; docs reconciled
+- [x] Local end-to-end: the `cloudflare` profile with a self-signed stand-in, `curl --resolve`
+      against both hosts, the capture page in a browser posting `POST /r` before leaving
+- [ ] Deploy (RUNBOOK §8a, §8b): the Origin CA certificate, `.env`, Cloudflare settings, Brevo
+- [ ] The real edge: M9.1's checklist, and the enriched share on Indian mobile data (R30)
+- [ ] The security audit the owner asked for, before launch
 
 ## Definition of done — applies to every milestone
 

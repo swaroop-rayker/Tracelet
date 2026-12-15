@@ -1,0 +1,7 @@
+# ---------------------------------------------------------------------------
+# Edge profile `direct` (the default): no hosts beyond TRACELET_SITE_ADDRESS.
+#
+# Imported by the Caddyfile as /etc/caddy/edge/{$TRACELET_EDGE_PROFILE}.caddy
+# (ADR-0033). Development, CI and a deployment on the free subdomain alone use this,
+# so none of them needs the Cloudflare Origin certificate.
+# ---------------------------------------------------------------------------

@@ -44,7 +44,7 @@ def _reject(message: str, code: str) -> ValidationFailed:
     )
 
 
-async def validate_destination(url: str, *, own_host: str) -> str:
+async def validate_destination(url: str, *, own_host: str | frozenset[str]) -> str:
     """Return the destination if it is acceptable, else raise a field-level 422.
 
     F1.AC2: ``https`` only, no embedded credentials, at most 2048 characters, and the
@@ -75,8 +75,10 @@ async def validate_destination(url: str, *, own_host: str) -> str:
         raise _reject(msg, "NO_HOST")
 
     # A destination on this deployment's own host would send a visitor back into the
-    # capture surface, and a link to another link loops.
-    if host.lower() == own_host.split(":", 1)[0].lower():
+    # capture surface, and a link to another link loops. Every host it answers to:
+    # the main site and, behind Cloudflare, the link and dashboard hosts (ADR-0033).
+    own = {own_host} if isinstance(own_host, str) else set(own_host)
+    if host.lower().rstrip(".") in {h.split(":", 1)[0].lower() for h in own}:
         msg = "Must not point back at this site."
         raise _reject(msg, "SELF_REFERENCE")
 

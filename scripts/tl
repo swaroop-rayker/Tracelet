@@ -64,6 +64,66 @@ ensure_ip_key() {
     ylw "outside this machine: the backups deliberately do not contain it (ADR-0007)."
 }
 
+# A value from .env, or the default. For the handful of settings the task runner itself
+# must read; compose reads .env on its own.
+env_value() {
+    v="$(grep -E "^$1=" .env 2>/dev/null | tail -n 1 | cut -d= -f2- || true)"
+    printf '%s' "${v:-${2:-}}"
+}
+
+# The Cloudflare Origin certificate's directory (ADR-0033). Created empty and private, so
+# compose's bind mount never makes a root-owned directory in its place and the default
+# edge profile needs nothing in it.
+ensure_origin_dir() {
+    mkdir -p secrets/cf-origin
+    chmod 700 secrets/cf-origin 2>/dev/null || true
+}
+
+# Before Caddy is replaced with the Cloudflare profile on: both hosts, both files, a
+# private key, and a config the image itself accepts with the real files mounted. A
+# Caddy that cannot start takes every link down (CLAUDE.md invariant 1), so this refuses
+# rather than finding out afterwards.
+edge_preflight() {
+    profile="$(env_value TRACELET_EDGE_PROFILE direct)"
+    [ "$profile" = "direct" ] && return 0
+    if [ "$profile" != "cloudflare" ]; then
+        red "TRACELET_EDGE_PROFILE=$profile: must be direct or cloudflare (ADR-0033)."
+        exit 1
+    fi
+    for key in TRACELET_LINK_HOST TRACELET_DASHBOARD_HOST; do
+        if [ -z "$(env_value "$key")" ]; then
+            red "$key is not set in .env; the cloudflare profile needs it (ADR-0033)."
+            exit 1
+        fi
+    done
+    for f in origin.pem origin.key; do
+        if [ ! -s "secrets/cf-origin/$f" ]; then
+            red "secrets/cf-origin/$f is missing. Install the Cloudflare Origin CA certificate"
+            red "and key first (docs/RUNBOOK.md §8a)."
+            exit 1
+        fi
+    done
+    # Mode bits mean nothing on a Windows checkout; on the VM they are the point.
+    if [ "$(uname -s)" = "Linux" ]; then
+        mode="$(stat -c %a secrets/cf-origin/origin.key)"
+        if [ "$mode" != "600" ] && [ "$mode" != "400" ]; then
+            red "secrets/cf-origin/origin.key is mode $mode; it must be 600 (or 400)."
+            exit 1
+        fi
+    fi
+    if ! grep -q "BEGIN CERTIFICATE" secrets/cf-origin/origin.pem; then
+        red "secrets/cf-origin/origin.pem is not a PEM certificate."
+        exit 1
+    fi
+    step "Caddy config check (edge profile cloudflare, with the real certificate)"
+    if ! MSYS_NO_PATHCONV=1 $DC run --rm --no-deps -T caddy \
+        caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile; then
+        red "Caddy refused the configuration. Nothing was restarted."
+        exit 1
+    fi
+    grn "Caddy accepts the configuration."
+}
+
 # --- tasks -----------------------------------------------------------------
 
 task_bootstrap() {
@@ -125,7 +185,37 @@ task_waitdb() {
     exit 1
 }
 
-task_up()      { require_env; ensure_ip_key; $DC up -d; grn "Up. https://${TRACELET_SITE_ADDRESS:-localhost}"; }
+task_up()      { require_env; ensure_ip_key; ensure_origin_dir; edge_preflight; $DC up -d; grn "Up. https://${TRACELET_SITE_ADDRESS:-localhost}"; }
+
+# DEVELOPMENT ONLY (ADR-0033): a self-signed stand-in for the Cloudflare Origin CA
+# certificate, so the `cloudflare` edge profile can be run and checked on this machine:
+#   curl -v --cacert secrets/cf-origin/origin.pem --resolve go.soliton.in:443:127.0.0.1 \
+#        https://go.soliton.in/r/<slug>
+# Covers the parent of TRACELET_LINK_HOST and its wildcard, like the real one. Never on a
+# release host, and never over an existing certificate.
+task_origin_cert_dev() {
+    require_env
+    if is_release_host || [ "$(env_value TRACELET_ENV development)" = "production" ]; then
+        red "Development only. On the VM, install the Cloudflare Origin CA certificate."
+        exit 1
+    fi
+    ensure_origin_dir
+    if [ -s secrets/cf-origin/origin.pem ] && [ "${1:-}" != "--force" ]; then
+        ylw "secrets/cf-origin/origin.pem exists; --force replaces it."
+        return 0
+    fi
+    host="$(env_value TRACELET_LINK_HOST go.soliton.in)"
+    parent="${host#*.}"
+    (umask 077; MSYS_NO_PATHCONV=1 openssl req -x509 -newkey ec \
+        -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 \
+        -subj "/CN=Tracelet development origin ($parent)" \
+        -addext "subjectAltName=DNS:$parent,DNS:*.$parent" \
+        -addext "basicConstraints=critical,CA:TRUE" \
+        -keyout secrets/cf-origin/origin.key -out secrets/cf-origin/origin.pem 2>/dev/null)
+    chmod 600 secrets/cf-origin/origin.key 2>/dev/null || true
+    grn "Wrote a 30-day self-signed certificate for $parent and *.$parent."
+    ylw "Development only: Cloudflare would not trust it. On the VM use the Origin CA one."
+}
 task_down()    { $DC down; }
 task_logs()    { $DC logs -f "$@"; }
 task_ps()      { $DC ps; }
@@ -482,6 +572,7 @@ task_secrets() {
         -e "s|^TRACELET_PEPPER_STABLE=.*|TRACELET_PEPPER_STABLE=$(hex 32)|" \
         -e "s|^TRACELET_PEPPER_ROTATING=.*|TRACELET_PEPPER_ROTATING=$(hex 32)|" \
         -e "s|^TRACELET_PEPPER_FP=.*|TRACELET_PEPPER_FP=$(hex 32)|" \
+        -e "s|^TRACELET_PASSWORD_PEPPER=.*|TRACELET_PASSWORD_PEPPER=$(hex 32)|" \
         .env
     {
         echo ""
@@ -534,6 +625,9 @@ task_deploy() {
             >> .deploy/history
     }
     trap 'record FAILED' EXIT
+    # The new Caddy image with this host's certificate, checked before anything restarts.
+    ensure_origin_dir
+    edge_preflight
     $DC up -d db
     task_waitdb
     step "Migrations (the new image)"
@@ -671,6 +765,8 @@ tl — Tracelet task runner
   db-setup    one-time superuser setup for the restore check (ADR-0022)
   shell       open a shell in the api container
   tunnel      development only: a public address for a phone (ADR-0025)
+  origin-cert-dev [--force]  development only: a self-signed stand-in for the
+              Cloudflare Origin CA certificate, for the cloudflare edge profile (ADR-0033)
   release [--push]  build release images from HEAD, check, push to Docker Hub (ADR-0026)
   secrets SITE      on a new VM: fresh production .env and secrets/ip_key
   host-setup        on the VM: apply the host baseline (deploy/host/, needs sudo)
@@ -708,6 +804,7 @@ case "$cmd" in
     shell)         task_shell ;;
     tunnel)        task_tunnel ;;
     tunnel-stop)   task_tunnel_stop ;;
+    origin-cert-dev) task_origin_cert_dev "$@" ;;
     release)       task_release "$@" ;;
     secrets)       task_secrets "$@" ;;
     host-setup)    task_host_setup ;;

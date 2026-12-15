@@ -35,6 +35,9 @@ Severity is `impact × likelihood` at the time of writing, reassessed after each
 | R28 | The real-data accuracy gate is only as current as its last export | Low | Accepted, mitigated: export ends a labelling session (ADR-0024) |
 | R29 | The development tunnel trust could reach production, or trust too much | Medium | Mitigated: refused outside development, a private /29 only, warned at startup (ADR-0025) |
 | R30 | **Client enrichment is unreliable on Indian mobile data to a US-hosted origin** | **Medium** | **Measured 2026-10-11; partly mitigated (ADR-0031, ADR-0032); M9.1's Cloudflare edge is the remedy** |
+| R31 | The Cloudflare hosts can be reached directly at the origin, bypassing Cloudflare's WAF | Low | Mitigated: non-Cloudflare peers get a 404 on those names (ADR-0033); Authenticated Origin Pulls is the next step |
+| R32 | The VM's address is ephemeral; Cloudflare's DNS records do not follow it | Low | Accepted 2026-12-15: reboot, never stop and start; fix the two records by hand if it happens (RUNBOOK §8a) |
+| R33 | Email depends on one free provider (Brevo, 300 a day) and an API key on the VM | Low | Accepted: Telegram stays as the other channel; failures are recorded and shown (ADR-0035) |
 
 ---
 
@@ -344,6 +347,48 @@ the network targets. **The gate itself is a point comparison**, and at this size
 country miss is 96.7 % of 30, under a 99.5 % target. That is deliberate (a wrong strict
 country is the error ADR-0005 forbids), and SPEC §11 row 30 has the targets re-set from
 data in the amendment that follows the first real labels.
+
+---
+
+## R33 — Email depends on one free provider · LOW
+
+**Risk.** Verification links, emailed invitations, reset links and sign-in alerts sent by
+email all go through Brevo's API with a key kept in `.env`. Brevo down, the key revoked, or
+the free plan's 300 messages a day spent, and nothing goes by email.
+
+**Mitigation.** Telegram stays: a reset falls back to whichever channel is verified
+(ADR-0035). Every send is recorded in `email_messages` with its failure, the delivery check
+shows bounces on the Team and Security pages, and the per-admin limits sit far below the
+daily allowance. The key never appears in a log or an error.
+
+---
+
+## R32 — The VM's address is ephemeral; Cloudflare's DNS does not follow it · LOW (accepted)
+
+**Risk.** The e2-micro's external address changes when the VM is stopped and started
+(RUNBOOK §8). DuckDNS re-points itself every five minutes; the `go.soliton.in` and
+`tracelet.soliton.in` records in Cloudflare do not, so after a restart every link on the
+link host fails (Cloudflare 522/521) until the records are edited.
+
+**Decision (owner, 2026-12-15): accepted, handled by hand, at no cost.** The address changes
+only on a stop and start, which is rare; a reboot and live migration keep it. So the VM is
+restarted with `sudo reboot`, and after any stop and start the two records are updated by
+hand (RUNBOOK §8a, the restart rule). Declined: a reserved static address (billed), a
+Cloudflare DNS updater (a DNS-editing token on the VM, for a rare event) and a Cloudflare
+Tunnel (another container on the 1 GB box). Revisit if stops become routine.
+
+---
+
+## R31 — The Cloudflare hosts can be reached directly at the origin · LOW
+
+**Risk.** Someone who learns the VM's address can connect to it with SNI `go.soliton.in`,
+skipping Cloudflare's DDoS absorption and WAF. They cannot spoof an address -- the app
+believes `CF-Connecting-IP` only from a verified Cloudflare peer (F13.AC6) -- but they can
+load the origin directly.
+
+**Mitigation.** Both Cloudflare hosts answer a non-Cloudflare peer with a 404 (ADR-0033).
+**Next step:** Cloudflare's Authenticated Origin Pulls (mTLS) plus `client_auth` in Caddy,
+switched on at the zone first -- enabling it on the origin first brings Error 525 back.
 
 ---
 

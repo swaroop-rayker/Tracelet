@@ -92,7 +92,7 @@ async def run_once(config: Settings | None = None, *, now: dt.datetime | None = 
         if (await db.execute(select(Outbox.id).where(Outbox.dedup_key == key))).first():
             return False
         payload = await summary(
-            db, day, reporting_tz=config.reporting_tz, base_url=config.public_base_url
+            db, day, reporting_tz=config.reporting_tz, base_url=config.dashboard_base_url
         )
         inserted = (
             await db.execute(

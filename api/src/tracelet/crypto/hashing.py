@@ -65,12 +65,12 @@ _DUMMY_PASSWORD = "tracelet-timing-equalisation-placeholder"  # noqa: S105 - not
 _dummy_hash: str | None = None
 
 
-def hash_password(password: str) -> str:
+def hash_password(password: str | bytes) -> str:
     """Return an Argon2id PHC string. Never log or return the input."""
     return _hasher.hash(password)
 
 
-def verify_password(stored_hash: str, password: str) -> bool:
+def verify_password(stored_hash: str, password: str | bytes) -> bool:
     """Constant-time-ish verification. Returns False rather than raising."""
     try:
         return _hasher.verify(stored_hash, password)

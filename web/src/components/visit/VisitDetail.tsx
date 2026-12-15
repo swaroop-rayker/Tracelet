@@ -40,7 +40,7 @@ import {
 import { countryName, label, pct, when } from '@/format';
 import { GroundTruthCard } from '@/components/groundtruth/GroundTruthCard';
 import { useSession } from '@/session';
-import { isProcessing, PROCESSING, placeOf } from '@/visits';
+import { captureModeLabel, isProcessing, PROCESSING, placeOf, sourceLabel } from '@/visits';
 
 const LEVELS = ['country', 'admin1', 'admin2', 'city'] as const;
 
@@ -65,6 +65,20 @@ function text(value: unknown): string {
 }
 
 /** Evidence objects are small JSON; shown compactly, never interpreted. */
+function withSource(value: string | null, source: string | null): string {
+  if (value === null) return '—';
+  const from = sourceLabel(source);
+  return from === '' ? value : `${value} · ${from}`;
+}
+
+function edgePlace(fallback: Record<string, unknown> | null): string | null {
+  const edge = fallback?.edge;
+  if (typeof edge !== 'object' || edge === null) return null;
+  const record = edge as Record<string, unknown>;
+  const parts = [record.city, record.region].filter((p): p is string => typeof p === 'string');
+  return parts.length === 0 ? null : parts.join(', ');
+}
+
 function evidence(value: unknown): string {
   if (value === null || value === undefined) return '—';
   if (typeof value === 'object' && Object.keys(value).length === 0) return '—';
@@ -192,6 +206,7 @@ function Detail({
           <span className="t-meta">
             bot {visit.bot_score ?? '—'} · spoof {visit.spoof_score ?? '—'}
             {visit.honeypot_tripped ? ' · honeypot tripped' : ''}
+            {visit.vpn_person ? ' · the same device was a person on another visit (VPN)' : ''}
           </span>
         </li>
         <li>
@@ -200,7 +215,7 @@ function Detail({
             {visit.device.browser ?? 'Unknown browser'} · {visit.device.os ?? 'unknown OS'}
           </strong>
           <span className="t-meta">
-            {label(visit.device.class)}
+            {visit.device.model ?? label(visit.device.class)}
             {visit.device.webview_host === null ? '' : ` · in-app: ${visit.device.webview_host}`}
           </span>
         </li>
@@ -433,12 +448,58 @@ function Detail({
         )}
       </Card>
 
+      <Card title="Device and capture" headingLevel={2}>
+        <KeyValue
+          items={[
+            { key: 'mode', label: 'Captured', value: captureModeLabel(visit.capture_mode) },
+            {
+              key: 'model',
+              label: 'Model',
+              value: withSource(visit.device.model, visit.device.model_source),
+            },
+            {
+              key: 'screen',
+              label: 'Screen',
+              value: withSource(
+                visit.device.screen === null
+                  ? null
+                  : `${visit.device.screen}${visit.device.dpr === null ? '' : ` @${String(visit.device.dpr)}x`}`,
+                visit.device.screen_source ?? visit.device.dpr_source,
+              ),
+            },
+            {
+              key: 'tz',
+              label: 'Time zone',
+              value: withSource(visit.device.timezone, visit.device.timezone_source),
+            },
+            {
+              key: 'langs',
+              label: 'Languages',
+              value: withSource(
+                visit.device.languages === null ? null : visit.device.languages.join(', '),
+                visit.device.languages_source,
+              ),
+            },
+            {
+              key: 'edge',
+              label: "Cloudflare's place",
+              value: edgePlace(visit.fallback) ?? '—',
+            },
+          ]}
+        />
+        <p className="t-meta m-0">
+          Values the page did not report come from the request itself and say so. They are shown,
+          never used to classify or locate the visit.
+        </p>
+      </Card>
+
       <details className="ui-card raw-fields">
         <summary className="t-section">Raw device and request fields</summary>
         <pre className="raw">
           {JSON.stringify(
             {
               client: visit.client,
+              fallback: visit.fallback,
               request: visit.request,
               referer: visit.referer,
               utm: visit.utm,

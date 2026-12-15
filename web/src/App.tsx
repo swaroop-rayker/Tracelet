@@ -22,7 +22,12 @@ import { PageHeader } from '@/components/shell/PageHeader';
 import { Button, EmptyState, ErrorNotice, Loading } from '@/components/ui';
 import EnrollPage from '@/pages/EnrollPage';
 import LoginPage from '@/pages/LoginPage';
-import { RecoveryCodePage, ResetConfirmPage, ResetRequestPage } from '@/pages/RecoveryPages';
+import {
+  RecoveryCodePage,
+  ResetConfirmPage,
+  ResetRequestPage,
+  VerifyEmailPage,
+} from '@/pages/RecoveryPages';
 import { navigate, useRoute } from '@/router';
 import { SessionContext, type Session as SessionValue } from '@/session';
 import { applyTheme, asTheme } from '@/theme';
@@ -146,6 +151,9 @@ export default function App(): React.JSX.Element {
         }}
       />
     );
+  }
+  if (route.name === 'verify-email') {
+    return <VerifyEmailPage token={route.token} />;
   }
   if (route.name === 'reset-request') {
     return <ResetRequestPage />;

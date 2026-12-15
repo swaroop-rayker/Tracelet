@@ -160,6 +160,11 @@ services:
     logging: *logging
     environment:
       TRACELET_SITE_ADDRESS: ${TRACELET_SITE_ADDRESS:-localhost}
+      # ADR-0033: `cloudflare` adds the link host (capture only) and the dashboard host,
+      # both with the Origin CA certificate below. `direct` (the default) adds nothing.
+      TRACELET_EDGE_PROFILE: ${TRACELET_EDGE_PROFILE:-direct}
+      TRACELET_LINK_HOST: ${TRACELET_LINK_HOST:-}
+      TRACELET_DASHBOARD_HOST: ${TRACELET_DASHBOARD_HOST:-}
       # The api's fixed address on the default network (below): no DNS on the redirect path.
       TRACELET_API_UPSTREAM: 172.31.253.10:8000
     depends_on:
@@ -174,6 +179,11 @@ services:
       - caddy_config:/config
       # The api's redirect pages, for when it cannot answer (ADR-0029). Read-only.
       - fallback:/srv/fallback:ro
+      # The Cloudflare Origin CA certificate and key for the edge profile `cloudflare`
+      # (ADR-0033): origin.pem and origin.key, the key 0600. Never in the image, the
+      # repository or a backup. `tl` creates the directory empty, so the default profile
+      # needs nothing in it.
+      - ./secrets/cf-origin:/etc/caddy/origin:ro
     # `tunnel` carries nothing unless the development tunnel below is started (ADR-0025).
     networks: [default, tunnel]
     healthcheck:
@@ -240,6 +250,10 @@ services:
       - ./api:/app:rw
       # Integration tests exercise the real envelope, not a test double.
       - ./secrets/ip_key:/run/secrets/ip_key:ro
+      # The edge configuration, read by tests/unit/test_caddyfile.py (ADR-0033): its
+      # Cloudflare ranges must equal net.py's. In CI the whole checkout is present.
+      - ./Caddyfile:/repo/Caddyfile:ro
+      - ./caddy:/repo/caddy:ro
     command: ["true"]
 
   # Live check (M9): security headers and CSP against a deployed URL in three browser

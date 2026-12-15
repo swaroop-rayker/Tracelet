@@ -125,7 +125,7 @@ async def _resolve_principal(request: Request, db: AsyncSession, settings: Setti
 async def current_principal(request: Request, db: DbSession, settings: Config) -> Principal:
     """An authenticated caller, with CSRF verified on state-changing requests."""
     principal = await _resolve_principal(request, db, settings)
-    csrf.verify(request, csrf_secret=principal.csrf_secret, site_address=settings.site_address)
+    csrf.verify(request, csrf_secret=principal.csrf_secret, hosts=settings.dashboard_hosts)
     return principal
 
 

@@ -50,6 +50,12 @@ dependencies = [
     # M7 -- host metrics for System Health, read from the host's /proc mounted
     # read-only (F10.AC15). One compiled extension, no dependencies.
     "psutil>=7.0,<8.0",
+    # M9.2 (ADR-0035) -- the admin addresses an owner enters, now that email is sent:
+    # RFC 5321/5322 syntax with IDNA 2008, and MX / null-MX / A lookups through
+    # dnspython's asynchronous resolver. Pure Python; the admin path only -- the capture
+    # path never imports them. M1 rejected the pair (ERRORS E9) because nothing was sent.
+    "email-validator>=2.2,<3.0",
+    "dnspython>=2.7,<3.0",
 ]
 
 [project.optional-dependencies]
@@ -75,7 +81,12 @@ where = ["src"]
 # The capture page is rendered from templates shipped inside the package, so the
 # production image needs them in the wheel -- not only in a source checkout.
 [tool.setuptools.package-data]
-tracelet = ["capture/templates/*.html", "inference/data/*.json", "classify/data/*.json"]
+tracelet = [
+    "capture/templates/*.html",
+    "inference/data/*.json",
+    "classify/data/*.json",
+    "auth/data/*.json",
+]
 
 # ---------------------------------------------------------------------------
 # Ruff — lint and format (ES2)

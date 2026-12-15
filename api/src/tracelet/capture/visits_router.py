@@ -31,7 +31,8 @@ from sqlalchemy import ColumnElement, Select, and_, case, null, or_, select
 from sqlalchemy.orm import aliased
 
 from tracelet.accuracy.schemas import LabelOut, label_for_visit
-from tracelet.analytics.filters import VisitFilter, visit_clauses, visit_filter
+from tracelet.analytics.filters import AUTOMATED, VisitFilter, visit_clauses, visit_filter
+from tracelet.analytics.filters import vpn_person as vpn_person_clause
 from tracelet.audit import log as audit
 from tracelet.auth.dependencies import (
     Config,
@@ -100,7 +101,19 @@ class DeviceBlock(BaseModel):
     browser: str | None
     is_inapp_webview: bool
     webview_host: str | None
+    # ADR-0034: the client's own value where it reported one, else the request's hint;
+    # each `*_source` says which ("client", or the hint's source such as "ua.instagram",
+    # "ua.model_table", "cf-timezone", "accept-language"). Never a guess (F3.AC5).
     screen: str | None
+    screen_source: str | None
+    dpr: float | None
+    dpr_source: str | None
+    model: str | None
+    model_source: str | None
+    timezone: str | None
+    timezone_source: str | None
+    languages: list[str] | None
+    languages_source: str | None
     cpu_cores: int | None
     device_memory_gb: float | None
     gpu_renderer: str | None
@@ -110,6 +123,15 @@ class GeofenceBlock(BaseModel):
     # null: no active geofence applied to the visit (ADR-0020 decision 5).
     state: GeofenceState | None
     matched: list[str]
+
+
+class AutomationBlock(BaseModel):
+    """What makes an automated visit automated (ADR-0037), for the Automated traffic
+    section: an AI agent or crawler by name, a hosting network or Tor by its operator, or
+    the heaviest rule behind a bot, spam or spoofed verdict."""
+
+    kind: str
+    name: str | None
 
 
 class VisitSummary(BaseModel):
@@ -129,6 +151,13 @@ class VisitSummary(BaseModel):
     geofence: GeofenceBlock
     visitor_id: str | None
     is_returning: bool | None
+    # ADR-0034: how the visit was enriched -- client_js, server_fallback, js_blocked --
+    # or null while pending and on rate-limited rows.
+    capture_mode: str | None
+    # ADR-0037: a datacenter visit whose device was seen as a person elsewhere; listed with
+    # people, still classified (and never notified) as it is.
+    vpn_person: bool
+    automation: AutomationBlock | None
 
 
 class VisitPage(BaseModel):
@@ -165,6 +194,8 @@ class VisitDetail(VisitSummary):
     signals: list[dict[str, Any]]
     candidates: list[CandidateOut]
     client: dict[str, Any]
+    # ADR-0034: what the request itself said about the device, each value with its source.
+    fallback: dict[str, Any] | None
     request: dict[str, Any]
     referer: str | None
     utm: dict[str, str] | None
@@ -221,7 +252,91 @@ def _join(*parts: str | None) -> str | None:
     return " ".join(present) if present else None
 
 
-def summarize(visit: Visit, link: Link, *, is_returning: bool | None) -> VisitSummary:
+def _effective_device(visit: Visit) -> dict[str, Any]:
+    """The client's own values where it reported them, else the request's hints, each with
+    where it came from (ADR-0034, decision 6). A hint never fills a client column; it is
+    only shown, labelled, beside the gap."""
+    found: dict[str, Any] = visit.server_hints or {}
+    sources: dict[str, Any] = found.get("sources") or {}
+    out: dict[str, Any] = dict.fromkeys(
+        (
+            "screen",
+            "screen_source",
+            "dpr",
+            "dpr_source",
+            "model",
+            "model_source",
+            "timezone",
+            "timezone_source",
+            "languages",
+            "languages_source",
+        )
+    )
+
+    hinted_screen: dict[str, Any] = found.get("screen") or {}
+    if visit.screen_w and visit.screen_h:
+        out["screen"], out["screen_source"] = f"{visit.screen_w}x{visit.screen_h}", "client"
+    elif hinted_screen.get("w") and hinted_screen.get("h"):
+        out["screen"] = f"{hinted_screen['w']}x{hinted_screen['h']}"
+        out["screen_source"] = sources.get("screen")
+    if visit.dpr is not None:
+        out["dpr"], out["dpr_source"] = float(visit.dpr), "client"
+    elif isinstance(hinted_screen.get("dpr"), int | float):
+        out["dpr"], out["dpr_source"] = float(hinted_screen["dpr"]), sources.get("screen")
+
+    device: dict[str, Any] = found.get("device") or {}
+    followup: dict[str, Any] = found.get("ch_followup") or {}
+    if device.get("model"):
+        name, model = device.get("name"), device["model"]
+        out["model"] = f"{name} ({model})" if name else model
+        out["model_source"] = sources.get("device")
+    elif followup.get("model"):
+        out["model"], out["model_source"] = followup["model"], "client-hints"
+
+    if visit.tz_iana:
+        out["timezone"], out["timezone_source"] = visit.tz_iana, "client"
+    elif found.get("timezone"):
+        out["timezone"], out["timezone_source"] = found["timezone"], sources.get("timezone")
+
+    if visit.languages:
+        out["languages"], out["languages_source"] = list(visit.languages), "client"
+    elif found.get("languages"):
+        out["languages"] = list(found["languages"])
+        out["languages_source"] = sources.get("languages")
+    return out
+
+
+_SCORED_CATEGORIES: Final = frozenset({"bot", "spam", "spoof"})
+
+
+def _automation(visit: Visit) -> AutomationBlock | None:
+    """ADR-0037: the reason an automated visit is automated, from what is already stored."""
+    cls = visit.classification
+    if cls not in AUTOMATED:
+        return None
+    signals = list(visit.signals or [])
+    if cls is Classification.CRAWLER:
+        for signal in signals:
+            if signal.get("rule_id") == "ua.link_preview_fetcher":
+                detail = signal.get("detail") or {}
+                kind = "ai_agent" if detail.get("kind") == "ai_agent" else "crawler"
+                fetcher = detail.get("fetcher")
+                return AutomationBlock(kind=kind, name=str(fetcher) if fetcher else None)
+        return AutomationBlock(kind="crawler", name=None)
+    if cls is Classification.DATACENTER:
+        return AutomationBlock(kind="tor" if visit.is_tor else "hosting", name=visit.asn_org)
+    scored = [
+        s
+        for s in signals
+        if s.get("category") in _SCORED_CATEGORIES and isinstance(s.get("weight"), int)
+    ]
+    top = max(scored, key=lambda s: int(s["weight"]), default=None)
+    return AutomationBlock(kind=cls.value, name=str(top["rule_id"]) if top else None)
+
+
+def summarize(
+    visit: Visit, link: Link, *, is_returning: bool | None, vpn_person: bool = False
+) -> VisitSummary:
     return VisitSummary(
         id=str(visit.id),
         occurred_at=visit.occurred_at,
@@ -273,12 +388,10 @@ def summarize(visit: Visit, link: Link, *, is_returning: bool | None) -> VisitSu
             browser=_join(visit.ua_family, visit.ua_version),
             is_inapp_webview=visit.is_inapp_webview,
             webview_host=visit.webview_host,
-            screen=f"{visit.screen_w}x{visit.screen_h}"
-            if visit.screen_w and visit.screen_h
-            else None,
             cpu_cores=visit.cpu_cores,
             device_memory_gb=_f(visit.device_memory_gb),
             gpu_renderer=visit.gpu_renderer,
+            **_effective_device(visit),
         ),
         geofence=GeofenceBlock(
             state=visit.geofence_state,
@@ -287,6 +400,9 @@ def summarize(visit: Visit, link: Link, *, is_returning: bool | None) -> VisitSu
         visitor_id=visit.visitor_id.hex() if visit.visitor_id else None,
         # Null without a visitor_id (a server_only visit, F3.AC5) -- unknown, not "new".
         is_returning=is_returning if visit.visitor_id else None,
+        capture_mode=visit.capture_mode.value if visit.capture_mode else None,
+        vpn_person=vpn_person,
+        automation=_automation(visit),
     )
 
 
@@ -330,9 +446,14 @@ def _candidate(c: VisitCandidate) -> CandidateOut:
 
 
 def _detail(
-    visit: Visit, link: Link, candidates: list[VisitCandidate], *, is_returning: bool | None
+    visit: Visit,
+    link: Link,
+    candidates: list[VisitCandidate],
+    *,
+    is_returning: bool | None,
+    vpn_person: bool = False,
 ) -> VisitDetail:
-    base = summarize(visit, link, is_returning=is_returning).model_dump()
+    base = summarize(visit, link, is_returning=is_returning, vpn_person=vpn_person).model_dump()
     return VisitDetail(
         **base,
         finalized_at=visit.finalized_at,
@@ -371,6 +492,7 @@ def _detail(
             if visit.gps_lat is not None
             else None,
         },
+        fallback=dict(visit.server_hints) if visit.server_hints is not None else None,
         request={
             "user_agent": visit.user_agent,
             "http_version": visit.http_version,
@@ -410,10 +532,10 @@ def _decode_cursor(cursor: str) -> tuple[dt.datetime, uuid.UUID]:
         raise ValidationFailed(msg) from exc
 
 
-def _filtered(f: VisitFilter, sort: Sort) -> Select[tuple[Visit, Link, bool | None]]:
+def _filtered(f: VisitFilter, sort: Sort) -> Select[tuple[Visit, Link, bool | None, bool]]:
     """Visits matching ``f``, in ``sort`` order, with their link and returning flag."""
     stmt = (
-        select(Visit, Link, is_returning_column())
+        select(Visit, Link, is_returning_column(), vpn_person_clause().label("vpn_person"))
         .join(Link, Link.id == Visit.link_id)
         .where(*visit_clauses(f))
     )
@@ -441,8 +563,11 @@ Filter = Annotated[VisitFilter, Depends(visit_filter)]
         "Every F9.AC13 filter, composable. Automated traffic -- crawlers, bots and the "
         "rest -- is excluded unless include_automated is set, so the default view is "
         "people; the exclusion is a flag rather than hidden so that what is being left out "
-        "stays visible. Location filters match the strict fields only. `search` matches "
-        "link slug and label, ISP, city, browser, OS and webview host."
+        "stays visible. `audience=people` or `audience=automated` (ADR-0037) replaces that "
+        "flag with the Visits page's two sections: people include a datacenter visit whose "
+        "device was classified human on another visit (`vpn_person`), and automated traffic "
+        "excludes it. Location filters match the best-guess (advisory) fields (ADR-0018). "
+        "`search` matches link slug and label, ISP, city, browser, OS and webview host."
     ),
 )
 async def list_visits(
@@ -466,7 +591,10 @@ async def list_visits(
     rows = (await db.execute(stmt.limit(limit + 1))).tuples().all()
     page = rows[:limit]
     return VisitPage(
-        items=[summarize(visit, link, is_returning=returning) for visit, link, returning in page],
+        items=[
+            summarize(visit, link, is_returning=returning, vpn_person=linked)
+            for visit, link, returning, linked in page
+        ],
         next_cursor=_encode_cursor(page[-1][0]) if len(rows) > limit and page else None,
     )
 
@@ -520,6 +648,11 @@ EXPORT_COLUMNS: tuple[str, ...] = (
     "visitor_id",
     "is_returning",
     "geofence_state",
+    # ADR-0034, ADR-0037: appended, so a spreadsheet built on the first 38 still lines up.
+    "screen_source",
+    "device_model",
+    "capture_mode",
+    "vpn_person",
 )
 
 # A cell beginning with one of these is a formula to a spreadsheet. User agents and
@@ -580,6 +713,10 @@ def _flat(item: VisitSummary) -> list[object]:
         item.visitor_id,
         item.is_returning,
         item.geofence.state,
+        dev.screen_source,
+        dev.model,
+        item.capture_mode,
+        item.vpn_person,
     ]
 
 
@@ -602,8 +739,8 @@ async def _export_lines(f: VisitFilter, sort: Sort, fmt: ExportFormat) -> AsyncI
     try:
         async with session_scope() as db:
             result = await db.stream(_filtered(f, sort).execution_options(yield_per=500))
-            async for visit, link, returning in result.tuples():
-                item = summarize(visit, link, is_returning=returning)
+            async for visit, link, returning, linked in result.tuples():
+                item = summarize(visit, link, is_returning=returning, vpn_person=linked)
                 if fmt is ExportFormat.CSV:
                     yield _csv_line(_flat(item))
                 else:
@@ -645,27 +782,27 @@ async def export_visits(
     )
 
 
-async def _load(db: DbSession, visit_id: str) -> tuple[Visit, Link, bool | None]:
+async def _load(db: DbSession, visit_id: str) -> tuple[Visit, Link, bool | None, bool]:
     try:
         parsed = uuid.UUID(visit_id)
     except ValueError as exc:
         raise NotFound("No such visit.") from exc
     row = (
         await db.execute(
-            select(Visit, Link, is_returning_column())
+            select(Visit, Link, is_returning_column(), vpn_person_clause().label("vpn_person"))
             .join(Link, Link.id == Visit.link_id)
             .where(Visit.id == parsed)
         )
     ).first()
     if row is None:
         raise NotFound("No such visit.")
-    return row[0], row[1], row[2]
+    return row[0], row[1], row[2], bool(row[3])
 
 
 @router.get("/{visit_id}", response_model=VisitDetail, summary="One visit, in full")
 async def get_visit(visit_id: str, principal: CurrentPrincipal, db: DbSession) -> VisitDetail:
     del principal
-    visit, link, returning = await _load(db, visit_id)
+    visit, link, returning, linked = await _load(db, visit_id)
     candidates = (
         await db.execute(
             select(VisitCandidate)
@@ -673,7 +810,7 @@ async def get_visit(visit_id: str, principal: CurrentPrincipal, db: DbSession) -
             .order_by(VisitCandidate.id)
         )
     ).scalars()
-    detail = _detail(visit, link, list(candidates), is_returning=returning)
+    detail = _detail(visit, link, list(candidates), is_returning=returning, vpn_person=linked)
     detail.ground_truth_label = await label_for_visit(db, visit.id)
     return detail
 
@@ -696,7 +833,7 @@ async def decrypt_ip(
     db: DbSession,
     settings: Config,
 ) -> DecryptedIp:
-    visit, _, _ = await _load(db, visit_id)
+    visit, _, _, _ = await _load(db, visit_id)
 
     decision = await gcra.check(db, key=str(principal.admin.id), limit=DECRYPT_PER_ADMIN)
     if not decision.allowed:
@@ -759,7 +896,7 @@ async def export_visit(
     db: DbSession,
     settings: Config,
 ) -> Response:
-    visit, link, returning = await _load(db, visit_id)
+    visit, link, returning, linked = await _load(db, visit_id)
     candidates = (
         await db.execute(
             select(VisitCandidate)
@@ -767,7 +904,7 @@ async def export_visit(
             .order_by(VisitCandidate.id)
         )
     ).scalars()
-    detail = _detail(visit, link, list(candidates), is_returning=returning)
+    detail = _detail(visit, link, list(candidates), is_returning=returning, vpn_person=linked)
     detail.ground_truth_label = await label_for_visit(db, visit.id)
     policy = await retention.current_policy(db)
     export = VisitExport(

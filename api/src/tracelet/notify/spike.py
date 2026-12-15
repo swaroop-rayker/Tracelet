@@ -92,7 +92,7 @@ async def run_once(config: Settings | None = None, *, now: dt.datetime | None = 
                             "usual": usual,
                             "baseline": counts,
                             "at": now.isoformat(),
-                            "link_url": f"{config.public_base_url}/links/{row.slug}",
+                            "link_url": f"{config.dashboard_base_url}/links/{row.slug}",
                         },
                     )
                     .on_conflict_do_nothing(index_elements=[Outbox.dedup_key])

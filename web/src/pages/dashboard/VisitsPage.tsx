@@ -6,6 +6,11 @@
  *
  * Pages load on demand through the API's keyset cursor, so a long period never fetches
  * everything at once. Exports honour every filter and contain no IP address (F9.AC15).
+ *
+ * Two sections (ADR-0037, DESIGN §10.2): the Timeline lists people -- a datacenter visit whose
+ * device was classified human on another visit is listed here too, labelled "via VPN" -- and
+ * Automated traffic lists crawlers (AI agents among them), bots, spam, spoofed and hosting
+ * networks, each with what makes it automated. The page's filters and period apply to both.
  */
 
 import { useInfiniteQuery } from '@tanstack/react-query';
@@ -33,19 +38,16 @@ import { parseFilters, serializeFilters, withParams } from '@/filters';
 import { label, pct, when } from '@/format';
 import { connectionGlyph, deviceGlyph } from '@/glyphs';
 import { useFilters, useSession } from '@/session';
-import { isProcessing, PROCESSING, placeLabel, placeOf } from '@/visits';
+import { automationText, isProcessing, PROCESSING, placeLabel, placeOf } from '@/visits';
 
 const PAGE = 100;
+const AUTOMATED_PAGE = 50;
 
-export default function VisitsPage(): React.JSX.Element {
-  const { params } = useFilters();
-  const { me } = useSession();
-  const [search, setSearch] = useSearchParams();
-  const [grain, setGrain] = useState<'day' | 'hour'>('day');
-  const listParams = withParams(params, { limit: String(PAGE) });
-  const openId = search.get('visit');
+type Audience = 'people' | 'automated';
 
-  const query = useInfiniteQuery<VisitPage, ApiFailure>({
+function useVisitPages(params: URLSearchParams, audience: Audience, size: number) {
+  const listParams = withParams(params, { limit: String(size), audience });
+  return useInfiniteQuery<VisitPage, ApiFailure>({
     queryKey: ['/api/v1/visits', listParams.toString()],
     initialPageParam: null as string | null,
     queryFn: ({ pageParam }) =>
@@ -56,9 +58,20 @@ export default function VisitsPage(): React.JSX.Element {
       ),
     getNextPageParam: (last) => last.next_cursor,
   });
+}
 
-  const exportHref = (format: 'csv' | 'ndjson'): string =>
-    `/api/v1/visits/export?${withParams(params, { format }).toString()}`;
+export default function VisitsPage(): React.JSX.Element {
+  const { params } = useFilters();
+  const { me } = useSession();
+  const [search, setSearch] = useSearchParams();
+  const [grain, setGrain] = useState<'day' | 'hour'>('day');
+  const openId = search.get('visit');
+
+  const query = useVisitPages(params, 'people', PAGE);
+  const automated = useVisitPages(params, 'automated', AUTOMATED_PAGE);
+
+  const exportHref = (format: 'csv' | 'ndjson', audience: Audience): string =>
+    `/api/v1/visits/export?${withParams(params, { format, audience }).toString()}`;
 
   const setOpen = (id: string | null): void => {
     const next = new URLSearchParams(search);
@@ -67,11 +80,8 @@ export default function VisitsPage(): React.JSX.Element {
     setSearch(next);
   };
 
-  const state = query.isPending
-    ? ({ status: 'pending' } as const)
-    : query.isError
-      ? ({ status: 'error', error: query.error } as const)
-      : ({ status: 'success', data: query.data.pages.flatMap((p) => p.items) } as const);
+  const state = panelState(query);
+  const automatedState = panelState(automated);
 
   return (
     <div className="page">
@@ -83,11 +93,29 @@ export default function VisitsPage(): React.JSX.Element {
           <Menu label="Export" icon="Download" align="end">
             {(close) => (
               <>
-                <MenuItem href={exportHref('csv')} download onSelect={close} hint="Spreadsheets">
+                <MenuItem
+                  href={exportHref('csv', 'people')}
+                  download
+                  onSelect={close}
+                  hint="Spreadsheets"
+                >
                   CSV
                 </MenuItem>
-                <MenuItem href={exportHref('ndjson')} download onSelect={close} hint="One per line">
+                <MenuItem
+                  href={exportHref('ndjson', 'people')}
+                  download
+                  onSelect={close}
+                  hint="One per line"
+                >
                   NDJSON
+                </MenuItem>
+                <MenuItem
+                  href={exportHref('csv', 'automated')}
+                  download
+                  onSelect={close}
+                  hint="Automated traffic"
+                >
+                  CSV, automated
                 </MenuItem>
               </>
             )}
@@ -120,29 +148,35 @@ export default function VisitsPage(): React.JSX.Element {
       >
         {(items) => (
           <>
-            <VisitTable items={items} grain={grain} zone={me.timezone} onOpen={setOpen} />
-            <div className="load-more">
-              {query.hasNextPage ? (
-                <Button
-                  busy={query.isFetchingNextPage}
-                  busyLabel="Loading…"
-                  onClick={() => {
-                    void query.fetchNextPage();
-                  }}
-                >
-                  {`Load ${String(PAGE)} more · showing ${items.length.toLocaleString()}`}
-                </Button>
-              ) : (
-                <p className="t-meta m-0">
-                  All {items.length.toLocaleString()} visits shown. Exports contain no IP address.
-                </p>
-              )}
-              {query.isFetchNextPageError && (
-                <p className="field__error" role="alert">
-                  The next page could not be loaded: {query.error.message}
-                </p>
-              )}
-            </div>
+            <VisitTable
+              items={items}
+              grain={grain}
+              zone={me.timezone}
+              onOpen={setOpen}
+              variant="people"
+            />
+            <LoadMore query={query} size={PAGE} shown={items.length} />
+          </>
+        )}
+      </PanelView>
+      <PanelView
+        state={automatedState}
+        kind="table"
+        title="Automated traffic"
+        description="Crawlers and AI agents, bots, spam, spoofed clients and hosting networks. Never notified on."
+        isEmpty={(items) => items.length === 0}
+        empty="No automated visits in this period with these filters."
+      >
+        {(items) => (
+          <>
+            <VisitTable
+              items={items}
+              grain={grain}
+              zone={me.timezone}
+              onOpen={setOpen}
+              variant="automated"
+            />
+            <LoadMore query={automated} size={AUTOMATED_PAGE} shown={items.length} />
           </>
         )}
       </PanelView>
@@ -169,6 +203,51 @@ export default function VisitsPage(): React.JSX.Element {
       >
         {openId !== null && <VisitDetailBody visitId={openId} zone={me.timezone} />}
       </Dialog>
+    </div>
+  );
+}
+
+type Pages = ReturnType<typeof useVisitPages>;
+
+function panelState(query: Pages) {
+  return query.isPending
+    ? ({ status: 'pending' } as const)
+    : query.isError
+      ? ({ status: 'error', error: query.error } as const)
+      : ({ status: 'success', data: query.data.pages.flatMap((p) => p.items) } as const);
+}
+
+function LoadMore({
+  query,
+  size,
+  shown,
+}: {
+  readonly query: Pages;
+  readonly size: number;
+  readonly shown: number;
+}): React.JSX.Element {
+  return (
+    <div className="load-more">
+      {query.hasNextPage ? (
+        <Button
+          busy={query.isFetchingNextPage}
+          busyLabel="Loading…"
+          onClick={() => {
+            void query.fetchNextPage();
+          }}
+        >
+          {`Load ${String(size)} more · showing ${shown.toLocaleString()}`}
+        </Button>
+      ) : (
+        <p className="t-meta m-0">
+          All {shown.toLocaleString()} visits shown. Exports contain no IP address.
+        </p>
+      )}
+      {query.isFetchNextPageError && (
+        <p className="field__error" role="alert">
+          The next page could not be loaded: {query.error.message}
+        </p>
+      )}
     </div>
   );
 }
@@ -220,11 +299,13 @@ function VisitTable({
   grain,
   zone,
   onOpen,
+  variant,
 }: {
   readonly items: readonly VisitSummary[];
   readonly grain: 'day' | 'hour';
   readonly zone: string;
   readonly onOpen: (id: string) => void;
+  readonly variant: Audience;
 }): React.JSX.Element {
   const groups: { title: string; visits: VisitSummary[] }[] = [];
   for (const visit of items) {
@@ -236,12 +317,14 @@ function VisitTable({
   return (
     <div className="dt-wrap">
       <table className="dt visits-table">
-        <caption className="sr-only">Visits, newest first</caption>
+        <caption className="sr-only">
+          {variant === 'people' ? 'Visits, newest first' : 'Automated visits, newest first'}
+        </caption>
         <thead>
           <tr>
             <th scope="col">Time</th>
             <th scope="col">Class</th>
-            <th scope="col">Location</th>
+            <th scope="col">{variant === 'people' ? 'Location' : 'Why automated'}</th>
             <th scope="col">Device</th>
             <th scope="col">Network</th>
             <th scope="col">
@@ -258,7 +341,13 @@ function VisitTable({
                 </th>
               </tr>
               {group.visits.map((visit) => (
-                <VisitRow key={visit.id} visit={visit} zone={zone} onOpen={onOpen} />
+                <VisitRow
+                  key={visit.id}
+                  visit={visit}
+                  zone={zone}
+                  onOpen={onOpen}
+                  variant={variant}
+                />
               ))}
             </Fragment>
           ))}
@@ -272,10 +361,12 @@ function VisitRow({
   visit,
   zone,
   onOpen,
+  variant,
 }: {
   readonly visit: VisitSummary;
   readonly zone: string;
   readonly onOpen: (id: string) => void;
+  readonly variant: Audience;
 }): React.JSX.Element {
   const [open, setOpen] = useState(false);
   const detailId = useId();
@@ -308,11 +399,16 @@ function VisitRow({
         <td>
           {processing ? (
             <Badge>{PROCESSING}</Badge>
+          ) : visit.vpn_person ? (
+            // ADR-0037: still classified datacenter (and never notified), listed with people.
+            <Badge dot="human">Human · via VPN</Badge>
           ) : (
             <Badge dot={visit.classification}>{label(visit.classification)}</Badge>
           )}
         </td>
-        <td className="visit-row__place">{placeLabel(place)}</td>
+        <td className="visit-row__place">
+          {variant === 'people' ? placeLabel(place) : automationText(visit)}
+        </td>
         <td className="muted">
           <Glyph name={visit.device.is_inapp_webview ? 'InApp' : deviceGlyph(visit.device.class)} />
           {visit.device.browser ?? 'Unknown browser'} · {visit.device.os ?? 'unknown OS'}
@@ -341,6 +437,19 @@ function VisitRow({
                 { key: 'when', label: 'When', value: when(visit.occurred_at, zone, true) },
                 { key: 'link', label: 'Link', value: `${visit.link.slug} — ${visit.link.label}` },
                 { key: 'stage', label: 'Stage', value: label(visit.stage) },
+                ...(visit.vpn_person
+                  ? [
+                      {
+                        key: 'vpn',
+                        label: 'Why listed here',
+                        value:
+                          'Arrived from a hosting or VPN network; the same device was classified human on another visit.',
+                      },
+                    ]
+                  : []),
+                ...(variant === 'automated'
+                  ? [{ key: 'why', label: 'Why automated', value: automationText(visit) }]
+                  : []),
                 {
                   key: 'place',
                   label: 'Location',

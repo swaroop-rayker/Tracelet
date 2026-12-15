@@ -8,7 +8,12 @@
  */
 
 import { useState } from 'react';
-import { confirmPasswordReset, requestPasswordReset, signInWithRecoveryCode } from '@/api/auth';
+import {
+  confirmEmailVerification,
+  confirmPasswordReset,
+  requestPasswordReset,
+  signInWithRecoveryCode,
+} from '@/api/auth';
 import { fieldMessage, type ApiError } from '@/api/client';
 import { PasswordRules } from '@/components/PasswordRules';
 import { Callout, ErrorNotice, Field, Submit } from '@/components/ui';
@@ -138,7 +143,8 @@ export function RecoveryCodePage({
 // ---------------------------------------------------------------------------
 
 /**
- * Asks for a reset link over Telegram (F8.AC7).
+ * Asks for a reset link, delivered to the channel the account chose: Telegram or email
+ * (F8.AC7 as amended, ADR-0035).
  *
  * The response is **always** the same, whether or not the account exists, whether or
  * not it has a verified chat, and whether or not delivery worked. Saying any of those
@@ -165,11 +171,12 @@ export function ResetRequestPage(): React.JSX.Element {
 
   if (sent) {
     return (
-      <Shell subtitle="Check Telegram">
+      <Shell subtitle="Check Telegram or your inbox">
         <Callout tone="ok" title="Request received">
           <p>
-            If that address belongs to an account with a verified Telegram chat, a reset link is on
-            its way. It works once and expires in 30 minutes.
+            If that address belongs to an account with a verified Telegram chat or email address, a
+            reset link is on its way to the one the account chose. It works once and expires in 30
+            minutes.
           </p>
           <p className="muted">
             You will still need your authenticator code to sign in afterwards. If you have lost it,
@@ -182,10 +189,10 @@ export function ResetRequestPage(): React.JSX.Element {
 
   return (
     <Shell subtitle="Request a password reset">
-      <Callout tone="info" title="Delivered over Telegram">
+      <Callout tone="info" title="Delivered by Telegram or email">
         <p>
-          This system sends no email. A reset link goes to the Telegram chat you verified — and only
-          if you verified one.
+          A reset link goes to the channel you chose in Settings — your verified Telegram chat or
+          your verified email address — and only if you verified one.
         </p>
       </Callout>
 
@@ -219,7 +226,7 @@ export function ResetRequestPage(): React.JSX.Element {
 // ---------------------------------------------------------------------------
 
 /**
- * `/reset?token=…` — set a new password from a Telegram-delivered link.
+ * `/reset?token=…` — set a new password from a link sent by Telegram or email.
  *
  * A rejected password does **not** consume the link. That was a real bug
  * (docs/ERRORS.md E15): on a 30-minute token, being told "too common" and then having
@@ -317,6 +324,76 @@ export function ResetConfirmPage({
         />
         <Submit busy={busy} busyLabel="Setting your password…">
           Set password
+        </Submit>
+      </form>
+    </Shell>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Email verification (ADR-0035)
+// ---------------------------------------------------------------------------
+
+/**
+ * `/verify-email?token=…` — confirm an address with the link sent to it.
+ *
+ * Opening the page verifies nothing: the visitor presses Confirm. A mail scanner that
+ * prefetches every link in a message therefore cannot verify an address on its own.
+ * No session is needed; the token is the proof.
+ */
+export function VerifyEmailPage({ token }: { readonly token: string | null }): React.JSX.Element {
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+
+  if (token === null || token.length === 0) {
+    return (
+      <Shell subtitle="Confirm your email address">
+        <Callout tone="warn" title="This link is incomplete">
+          <p>Open the link from the email exactly as it arrived.</p>
+        </Callout>
+      </Shell>
+    );
+  }
+
+  async function confirm(value: string): Promise<void> {
+    setBusy(true);
+    setError(null);
+    const result = await confirmEmailVerification(value);
+    setBusy(false);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    setDone(true);
+  }
+
+  if (done) {
+    return (
+      <Shell subtitle="Email address confirmed">
+        <Callout tone="ok" title="Confirmed">
+          <p>
+            This address can now receive reset links and sign-in alerts, if you choose email in
+            Settings, Security.
+          </p>
+        </Callout>
+      </Shell>
+    );
+  }
+
+  return (
+    <Shell subtitle="Confirm your email address">
+      {error !== null && <ErrorNotice error={error} />}
+      <p>Confirm that this address belongs to your Tracelet account.</p>
+      <form
+        className="stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void confirm(token);
+        }}
+      >
+        <Submit busy={busy} busyLabel="Confirming…">
+          Confirm my email address
         </Submit>
       </form>
     </Shell>
