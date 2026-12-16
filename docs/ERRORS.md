@@ -3369,8 +3369,9 @@ PGDG). The mypy difference was not pinned down; the local tools image and the ru
 the same versions but disagree on that one line. Separately, CI's inline copy of `db/init/01`
 still granted `pg_read_all_stats`, which E105's new test would have failed on next.
 
-**Fix.** A CI step installs `postgresql-client-16` and puts it first on `PATH`; the inline role
-setup drops the grant; the ignore becomes `type: ignore[arg-type, unused-ignore]`, correct in
+**Fix.** The integration job is pinned to `ubuntu-24.04`, whose default client is 16 (Ubuntu
+26.04 has no `postgresql-client-16` package: installing it failed); the inline role setup
+drops the grant; the ignore becomes `type: ignore[arg-type, unused-ignore]`, correct in
 both environments.
 
 **Prevention.** Recorded: CI's copy of `db/init` must change with it (the workflow says so), and

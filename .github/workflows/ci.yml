@@ -94,7 +94,10 @@ jobs:
   # equivalent of the local `db` service, so there is exactly one code path.
   integration:
     name: "6 · pytest integration (real PostgreSQL + PostGIS)"
-    runs-on: ubuntu-latest
+    # Pinned (ERRORS E108): the backup tests need the PostgreSQL 16 client, which is
+    # Ubuntu 24.04's default. ubuntu-latest became 26.04, whose client is 18 and which
+    # has no postgresql-client-16 package.
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: api
@@ -119,17 +122,6 @@ jobs:
           cache: pip
           cache-dependency-path: api/pyproject.toml
       - run: pip install -e ".[dev]"
-
-      # The backup tests run pg_dump and pg_restore against a PostgreSQL 16 server, and
-      # the runner image's default client moved to 18, whose pg_restore emits settings a
-      # 16 server rejects (ERRORS E108). The 16 client from the PGDG repository the image
-      # already carries, first on PATH for every later step.
-      - name: PostgreSQL 16 client
-        working-directory: .
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq postgresql-client-16
-          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
 
       # The service container cannot run db/init, so the same extensions and
       # roles are created here. Kept deliberately in step with
