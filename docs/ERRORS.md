@@ -3193,6 +3193,29 @@ F8.AC12's rule, again: a state check the UI makes is a server check too.
 
 ---
 
+### E99 — The tools image rebuilt with mypy 1.20, and `tl verify` failed on untouched code
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Minutes after a green `tl verify`, `mypy` failed on `geofence/router.py:498`:
+"Argument 1 to TypeAdapter has incompatible type UnionType[RegionCreate, CircleCreate,
+PolygonCreate]". The file had not changed.
+
+**Root cause.** The gate's last step rebuilt `api-tools`, and with no Python lockfile the dev
+range `mypy>=1.13,<2.0` resolved to mypy 1.20.2, which reads an `Annotated` union alias passed
+as a value as a `UnionType`. Pydantic accepts it at runtime; only the type check changed.
+
+**Fix.** A scoped `type: ignore[arg-type]` with its reason on that line (CLAUDE.md §3 allows it
+with an inline reason). The runtime behaviour is covered by `test_geofences_api` on every
+import.
+
+**Prevention.** Recorded, not prevented: the project pins ranges, not versions (pyproject.toml).
+A lockfile would stop the drift; that is a tooling decision for the owner.
+
+**Related:** ES1, F6.AC9.
+
+---
+
 Add entries here as bugs are found and fixed. Use the next available `E<n>` identifier and
 the same structure: symptom, root cause, fix, **prevention**.
 

@@ -495,7 +495,11 @@ def _audit_kwargs(
 # ---------------------------------------------------------------------------
 
 MAX_IMPORT_FEATURES = 200
-_CREATE: TypeAdapter[RegionCreate | CircleCreate | PolygonCreate] = TypeAdapter(GeofenceCreate)
+# mypy >= 1.20 reads an Annotated union alias passed as a value as a UnionType, not a type;
+# pydantic accepts it, and test_geofences_api exercises this adapter on every import.
+_CREATE: TypeAdapter[RegionCreate | CircleCreate | PolygonCreate] = TypeAdapter(
+    GeofenceCreate  # type: ignore[arg-type]  # see the comment above (ERRORS E99)
+)
 # A create's checked shape SQL, its parameters and its links.
 Prepared = tuple[dict[str, str], dict[str, Any], list[uuid.UUID] | None]
 
