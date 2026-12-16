@@ -90,8 +90,9 @@ psql -v ON_ERROR_STOP=1 \
 	-- PostGIS metadata must be readable by the application.
 	GRANT SELECT ON TABLE public.spatial_ref_sys TO tracelet_app, tracelet_maint;
 
-	-- pg_stat_statements, for the System Health page (F10.AC1).
-	GRANT pg_read_all_stats TO tracelet_app;
+	-- No pg_read_all_stats for tracelet_app (ERRORS E105): nothing in the app reads
+	-- pg_stat_*, and the role would let it read every session's current query.
+	-- 03-least-privilege.sh revokes it from a cluster initialised before.
 
 SQL
 

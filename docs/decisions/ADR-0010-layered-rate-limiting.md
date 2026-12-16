@@ -111,7 +111,7 @@ All limits are editable without redeployment, and every change is audit-logged (
 > network in practice (the table's identifier column applies to `/login`); wrong codes now
 > count toward the account lockout, which is what protects the account. `/auth/recovery-code`
 > gained the per-network row above. The per-session row for other `/api/v1` routes (F11.AC6)
-> is not built yet; the M9.2 audit recorded it.
+> is built since ERRORS E107: 120 a minute, burst 60, checked after authentication.
 
 ## Alternatives considered
 

@@ -451,9 +451,7 @@ async def verify_step_up(
     whoever is guessing from it is out as well. A success records the code's step, so the
     same code cannot be replayed at sign-in.
     """
-    if admin.locked_until is not None and admin.locked_until > now():
-        retry_seconds = int((admin.locked_until - now()).total_seconds())
-        raise AccountLocked(f"Too many failed attempts. Try again in {retry_seconds} seconds.")
+    _refuse_if_locked(admin)
 
     password_ok = admin.password_hash is not None and await off_loop(
         passwords.verify, admin.password_hash, admin.password_params, password, settings
@@ -477,19 +475,41 @@ async def verify_step_up(
         )
         return
 
-    failed = await _count_failure(db, admin.id)
+    await _refuse_reauth(
+        db, admin_id=admin.id, session_id=session_id, purpose=purpose, ip=ip, trace_id=trace_id
+    )
+    raise StepUpFailed("The password or the authenticator code is not right.")
+
+
+def _refuse_if_locked(admin: Admin) -> None:
+    if admin.locked_until is not None and admin.locked_until > now():
+        retry_seconds = int((admin.locked_until - now()).total_seconds())
+        raise AccountLocked(f"Too many failed attempts. Try again in {retry_seconds} seconds.")
+
+
+async def _refuse_reauth(
+    db: AsyncSession,
+    *,
+    admin_id: uuid.UUID,
+    session_id: uuid.UUID,
+    purpose: str,
+    ip: str | None,
+    trace_id: str | None,
+) -> None:
+    """A signed-in admin failed to prove a factor again (E100, E103): it counts toward the
+    lockout, reaching the lockout ends the session it came from, and it is audited."""
+    failed = await _count_failure(db, admin_id)
     if failed >= MAX_FAILED_LOGINS:
         await sessions.revoke(db, session_id, reason="step_up_lockout")
     await audit.record(
         db,
         action=audit.Action.STEP_UP_FAILED,
-        actor_admin_id=admin.id,
+        actor_admin_id=admin_id,
         actor_ip_prefix=sessions.prefix_of(ip),
         trace_id=trace_id,
         detail={"purpose": purpose, "failed_count": failed},
         independent=True,
     )
-    raise StepUpFailed("The password or the authenticator code is not right.")
 
 
 # ---------------------------------------------------------------------------
@@ -888,7 +908,7 @@ async def change_password(
     admin: Admin,
     current_password: str,
     new_password: str,
-    keep_session_id: uuid.UUID | None,
+    keep_session_id: uuid.UUID,
     ip: str | None,
     trace_id: str | None,
 ) -> int:
@@ -897,11 +917,29 @@ async def change_password(
     Revoking is the point: changing a password is the one action a victim takes
     believing it locks an attacker out, and without this an attacker holding a live
     session keeps it.
+
+    A wrong current password counts toward the lockout and is audited (ERRORS E103):
+    otherwise a ridden session could guess the password at Argon2 speed, unrecorded. It is
+    a field error, 422, not a 401 that reads as a dead session.
     """
+    _refuse_if_locked(admin)
     if admin.password_hash is None or not await off_loop(
         passwords.verify, admin.password_hash, admin.password_params, current_password, settings
     ):
-        raise Unauthenticated("Current password is incorrect.")
+        await _refuse_reauth(
+            db,
+            admin_id=admin.id,
+            session_id=keep_session_id,
+            purpose="change_password",
+            ip=ip,
+            trace_id=trace_id,
+        )
+        from tracelet.errors import FieldError  # noqa: PLC0415 - avoids a module import cycle
+
+        msg = "This is not your current password."
+        raise ValidationFailed(
+            msg, errors=[FieldError(field="current_password", code="INCORRECT", message=msg)]
+        )
 
     await validate_new_password(new_password, email=admin.email, settings=settings)
 

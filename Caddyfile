@@ -32,6 +32,16 @@
 	# and must never be reachable from outside.
 	admin 127.0.0.1:2019
 
+	# Access lines are written only by the filtered per-site logs (access_log, below).
+	# Without this, the default logger wrote an UNFILTERED line -- full client and peer
+	# address -- for any request that matched neither site (a scanner asking for the bare
+	# IP), and a line per healthcheck call to the admin API, 120 an hour (ERRORS E101).
+	log default {
+		output stderr
+		format json
+		exclude http.log.access admin.api
+	}
+
 	servers {
 		# Caddy's own idea of the client -- {client_ip}, which the access log below
 		# records -- is restored from CF-Connecting-IP only when the TCP peer is a
@@ -193,6 +203,15 @@
 				request>client_ip ip_mask {
 					ipv4 24
 					ipv6 48
+				}
+				# One-time tokens travel in the query of the links messages carry --
+				# /enroll?token=&ev=, /reset?token=, /verify-email?token= -- and of the
+				# no-script marker, /r?id=. The database keeps only their hashes, so the
+				# log keeps none of them (F12.AC13, ERRORS E101).
+				request>uri query {
+					delete token
+					delete ev
+					delete id
 				}
 				request>headers delete
 				resp_headers>X-Csrf-Token delete

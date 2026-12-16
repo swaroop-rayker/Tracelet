@@ -33,6 +33,7 @@ from tracelet.errors import (
     RateLimited,
     ValidationFailed,
 )
+from tracelet.lifecycle.models import RetentionPolicy
 from tracelet.net import prefix_of
 from tracelet.ratelimit import gcra
 
@@ -300,12 +301,27 @@ async def honeypot(token: str, request: Request, db: DbSession, settings: Config
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+async def _retention_days(settings: Settings) -> tuple[int, int]:
+    """(visit days, IP days) as the dashboard set them -- the retention_policy row the purges
+    obey -- not the environment's first-boot seed (F2.AC13, ERRORS E105). Read only: a public
+    page must not write. Falls back to the seed if the database cannot answer."""
+    try:
+        async with session_scope() as db:
+            row = await db.get(RetentionPolicy, 1)
+        if row is not None:
+            return row.visit_days, row.ip_days
+    except Exception as exc:  # noqa: BLE001 - the notice must render whatever happens
+        log.warning("privacy_policy_unavailable", error_type=type(exc).__name__)
+    return settings.retention_visit_days, settings.retention_ip_days
+
+
 @router.get("/privacy", include_in_schema=False)
 async def privacy(settings: Config) -> Response:
     """F2.AC13. Public, and rendered from live configuration."""
+    visit_days, ip_days = await _retention_days(settings)
     return pages.render(
         "privacy.html",
-        ip_days=settings.retention_ip_days,
-        visit_days=settings.retention_visit_days,
+        ip_days=ip_days,
+        visit_days=visit_days,
         external_geo_enabled=settings.external_geo_enabled,
     )

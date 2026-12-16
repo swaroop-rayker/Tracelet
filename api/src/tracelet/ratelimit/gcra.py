@@ -257,6 +257,12 @@ EMAIL_VERIFY_PER_ADMIN = Limit(
 EMAIL_CONFIRM_PER_PREFIX = Limit(
     name="email_confirm", per_period=10, period=dt.timedelta(minutes=15), burst=10
 )
+# F11.AC6 (ERRORS E107): every authenticated /api/v1 request, per session. Sized so a
+# dashboard page's burst of parallel reads never trips it, and a runaway client -- or one
+# riding a session -- cannot queue the single vCPU with raw analytics queries.
+API_PER_SESSION = Limit(
+    name="api_session", per_period=120, period=dt.timedelta(minutes=1), burst=60
+)
 # An owner inviting by email: generous for a team, tight for a script.
 INVITE_EMAIL_PER_ADMIN = Limit(
     name="invite_email", per_period=10, period=dt.timedelta(hours=1), burst=5

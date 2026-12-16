@@ -576,13 +576,22 @@ async def test_disabling_an_account_takes_effect_on_the_next_request(
 async def test_changing_a_password_requires_the_current_one(
     owner: SignedIn, db_client: AsyncClient
 ) -> None:
+    """ERRORS E103. A wrong current password is a field error, counts toward the lockout and
+    is audited: a ridden session must not guess the password unlimited and unrecorded."""
     response = await db_client.post(
         f"{AUTH}/password",
         json={"current_password": "not-the-password", "new_password": ANOTHER_PASSWORD},
         headers=owner.headers(),
     )
 
-    assert response.status_code == 401
+    assert response.status_code == 422
+    assert {(e["field"], e["code"]) for e in response.json()["errors"]} == {
+        ("current_password", "INCORRECT")
+    }
+    assert (await helpers.reload_admin(owner.id)).failed_login_count == 1
+    audited = await helpers.audit_details(owner.id, "admin.step_up_failed")
+    assert audited[-1]["purpose"] == "change_password"
+    assert (await db_client.get(f"{AUTH}/me")).status_code == 200, "the session is not ended"
 
 
 async def test_a_new_password_must_meet_the_policy(owner: SignedIn, db_client: AsyncClient) -> None:
@@ -800,6 +809,33 @@ async def test_step_up_failures_lock_the_account_and_end_the_session(
 
     assert (await helpers.reload_admin(owner.id)).locked_until is not None
     assert (await db_client.get(f"{AUTH}/me")).status_code == 401
+
+
+async def test_dashboard_requests_are_limited_per_session(
+    owner: SignedIn, db_client: AsyncClient, new_client: ClientFactory, totp_clock: TotpClock
+) -> None:
+    """F11.AC6, ERRORS E107. One runaway session is throttled; another session is not."""
+    statuses: list[int] = []
+    for _ in range(80):
+        response = await db_client.get(f"{AUTH}/me")
+        statuses.append(response.status_code)
+        if response.status_code == 429:
+            assert response.json()["code"] == "RATE_LIMITED"
+            assert int(response.headers["retry-after"]) > 0
+            break
+    assert statuses[0] == 200
+    assert statuses[-1] == 429, f"no per-session limit: {len(statuses)} requests"
+
+    other = await new_client()
+    await helpers.sign_in(
+        other,
+        email=owner.email,
+        password=owner.password,
+        secret=owner.secret,
+        admin_id=owner.id,
+        clock=totp_clock,
+    )
+    assert (await other.get(f"{AUTH}/me")).status_code == 200, "a session of its own"
 
 
 # ---------------------------------------------------------------------------

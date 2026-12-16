@@ -18,7 +18,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 from httpx import ASGITransport, AsyncClient, Response
-from sqlalchemy import text
+from sqlalchemy import text, update
 
 from tests.conftest import BASE_URL
 from tests.integration import capture_helpers as ch
@@ -33,6 +33,8 @@ from tracelet.capture.models import (
 from tracelet.config import Settings
 from tracelet.crypto.envelope import Envelope, open_str
 from tracelet.db.engine import get_engine, session_scope
+from tracelet.lifecycle.models import RetentionPolicy
+from tracelet.lifecycle.retention import policy_row
 from tracelet.main import create_app
 from tracelet.middleware import TRACE_HEADER
 
@@ -682,15 +684,43 @@ async def test_no_exception_ever_reaches_a_visitor_as_json(
 async def test_the_privacy_notice_is_public_and_complete(
     db_client: AsyncClient, integration_settings: Settings
 ) -> None:
+    async with session_scope() as db:
+        policy = await policy_row(db, integration_settings)
     response = await db_client.get("/privacy")
 
     assert response.status_code == 200
     body = response.text
-    assert f"{integration_settings.retention_ip_days} days" in body
-    assert f"{integration_settings.retention_visit_days} days" in body
+    assert f"{policy.ip_days} days" in body
+    assert f"{policy.visit_days} days" in body
     for attribution in ("DB-IP", "GeoNames", "GeoLite2", "IP2Location", "IPinfo"):
         assert attribution in body, f"missing the required {attribution} attribution"
     assert "CC BY 4.0" in body
+
+
+async def test_the_privacy_notice_states_the_retention_the_dashboard_set(
+    db_client: AsyncClient, integration_settings: Settings
+) -> None:
+    """F2.AC13, ERRORS E105. The notice read the environment's first-boot seed, so a period
+    changed on the dashboard -- the one the purges obey -- was misstated to visitors."""
+    async with session_scope() as db:
+        policy = await policy_row(db, integration_settings)
+        before = (policy.visit_days, policy.ip_days)
+        await db.execute(
+            update(RetentionPolicy)
+            .where(RetentionPolicy.id == 1)
+            .values(visit_days=123, ip_days=17)
+        )
+    try:
+        body = (await db_client.get("/privacy")).text
+        assert "123 days" in body
+        assert "17 days" in body
+    finally:
+        async with session_scope() as db:
+            await db.execute(
+                update(RetentionPolicy)
+                .where(RetentionPolicy.id == 1)
+                .values(visit_days=before[0], ip_days=before[1])
+            )
 
 
 async def test_the_privacy_notice_needs_no_session(

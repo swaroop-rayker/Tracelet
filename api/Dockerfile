@@ -134,6 +134,11 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     done; \
     python -c "import tracelet"
 
+# A release image is production unless told otherwise (ERRORS E104): a release host whose
+# .env lost TRACELET_ENV booted as development, with every production check off.
+# Development and the tools set TRACELET_ENV=development, which overrides this.
+ENV TRACELET_ENV=production
+
 # Non-root. The only writable paths are the three mounted data volumes (the third,
 # /data/fallback, holds the pages Caddy serves when the api cannot answer, ADR-0029).
 RUN useradd --system --create-home --uid 10001 tracelet \

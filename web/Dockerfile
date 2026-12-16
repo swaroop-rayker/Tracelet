@@ -56,9 +56,16 @@ EXPOSE 80 443 443/udp
 # (parsed and translated, which catches every syntax and directive error) because the
 # certificate it names exists only on the host that mounts it. `tl deploy` validates it
 # in full there, with the real files, before replacing the running Caddy.
-RUN caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile \
+#
+# Validating provisions the `localhost` site's TLS, which generates Caddy's internal CA --
+# root and intermediate PRIVATE keys -- under XDG_DATA_HOME. Left at /data, they were baked
+# into the image, which is public on Docker Hub (ERRORS E102). A scratch directory, removed
+# in the same layer, keeps /data and /config empty; `tl release` checks they are.
+RUN export XDG_DATA_HOME=/tmp/caddy-validate XDG_CONFIG_HOME=/tmp/caddy-validate \
+ && caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile \
  && TRACELET_EDGE_PROFILE=cloudflare TRACELET_LINK_HOST=go.example.com \
     TRACELET_DASHBOARD_HOST=tracelet.example.com \
-    caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile > /dev/null
+    caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile > /dev/null \
+ && rm -rf /tmp/caddy-validate
 
 CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

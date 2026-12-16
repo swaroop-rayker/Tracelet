@@ -162,6 +162,14 @@ def test_production_starts_with_every_secret_set() -> None:
     assert settings.is_production
 
 
+def test_the_server_needs_no_migrate_credentials() -> None:
+    """ERRORS E104: the running api is not given the migrate role; Alembic, in `cli`, reads
+    TRACELET_MIGRATE_DATABASE_URL itself. Production must start without it."""
+    values = {k: v for k, v in _PRODUCTION_SECRETS.items() if k != "migrate_database_url"}
+    settings = Settings(env="production", **values)  # type: ignore[arg-type]  # as above
+    assert settings.migrate_database_url is None
+
+
 @pytest.mark.parametrize(
     ("field", "value", "named"),
     [

@@ -69,9 +69,9 @@ class Settings(BaseSettings):
     database_url: SecretStr = SecretStr(
         "postgresql+asyncpg://tracelet_app:change-me-app@db:5432/tracelet"
     )
-    migrate_database_url: SecretStr = SecretStr(
-        "postgresql+psycopg://tracelet_migrate:change-me-migrate@db:5432/tracelet"
-    )
+    # Alembic reads TRACELET_MIGRATE_DATABASE_URL itself (alembic/env.py); the running api
+    # never connects as the migrate role and is not given it (ERRORS E104).
+    migrate_database_url: SecretStr | None = None
     # tracelet_maint: retention purges, backups and the restore check (ADR-0022). Optional
     # so an instance without it still serves; those jobs say what is missing.
     maint_database_url: SecretStr | None = None

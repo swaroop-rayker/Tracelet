@@ -238,6 +238,9 @@ Applied by `./scripts/tl host-setup` (idempotent, needs sudo) and checked, read-
 | Ops Agent and OS-config agent stopped and disabled, kept installed | -- | About 100 MB back (owner decision 2026-10-10); patching is unattended-upgrades' |
 | DuckDNS updater **removed** (ADR-0038) | -- | `host-setup` deletes `/etc/cron.d/tracelet-duckdns` and its token if present; `host-check` warns while they remain |
 | Container logs capped at 10 MB × 3 | `docker-compose.yml` | Travels with the repository |
+| sshd: no X11 forwarding | `deploy/host/sshd-tracelet.conf` | Validated with `sshd -t` before the reload (ERRORS E106) |
+| systemd-resolved: no LLMNR, no multicast DNS | `deploy/host/resolved-tracelet.conf` | Nothing listens on 5355 (ERRORS E106) |
+| `tracelet_app` holds no predefined role | `db/init/03-least-privilege.sh` | Once per cluster: `./scripts/tl db-setup` (ERRORS E105) |
 
 Not automated, set once on the VM: Debian 12, the 2 GB `/swapfile` in `/etc/fstab`. The
 firewall is GCP's, not the VM's: §8.
@@ -273,6 +276,23 @@ while `https://tracelet.soliton.in` still loads.
 (`gcloud compute firewall-rules update tracelet-cloudflare-https --source-ranges ...`), the
 Caddyfile's `trusted_proxies`, `caddy/edge/cloudflare.caddy` and `tracelet/net.py`
 (`test_caddyfile` keeps the last three equal).
+
+**SSH only through Google's IAP** (ERRORS E106, M9.2 audit L10). Port 22 admits only IAP's
+range, so sshd is not on the internet; `gcloud` tunnels to it:
+
+```bash
+gcloud compute firewall-rules update default-allow-ssh --source-ranges 35.235.240.0/20
+gcloud compute instances add-metadata <instance> --zone <zone> --metadata block-project-ssh-keys=TRUE
+gcloud compute ssh <instance> --zone <zone> --tunnel-through-iap --command '...'
+gcloud compute scp <file> <instance>:drill/ --zone <zone> --tunnel-through-iap
+```
+
+The console's "SSH" button goes through the same range. Without `--tunnel-through-iap`,
+`gcloud compute ssh` times out. To undo in one command:
+`gcloud compute firewall-rules update default-allow-ssh --source-ranges 0.0.0.0/0`.
+Applied 2026-12-16. The default compute service account still carries
+`devstorage.read_only`; changing it needs a stop and start, which changes the address (R32), so
+it waits for a planned stop.
 
 **DuckDNS is retired** (ADR-0038). `tl host-setup` removes the updater
 (`/etc/cron.d/tracelet-duckdns`) and its token; delete the name itself at duckdns.org. Links

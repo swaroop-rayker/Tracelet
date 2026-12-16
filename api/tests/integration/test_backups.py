@@ -81,6 +81,7 @@ async def test_a_backup_is_complete_checksummed_and_downloadable(
     assert row["kind"] == "manual"
     path = integration_settings.backup_dir / str(row["file_name"])
     assert path.is_file()
+    assert path.stat().st_mode & 0o777 == 0o600, "a dump is the api's alone (ERRORS E105)"
     assert not list(integration_settings.backup_dir.glob("*.partial"))
     assert hashlib.sha256(path.read_bytes()).hexdigest() == row["sha256"]
     assert row["size_bytes"] == path.stat().st_size

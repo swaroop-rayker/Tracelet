@@ -197,15 +197,18 @@ source **including any enabled external service**, retention periods, and the re
 CC-BY attributions for DB-IP Lite and GeoNames.
 
 Retention periods and the external-service statement are rendered from live
-configuration, so the notice cannot drift from what the system does. It also carries the
+configuration, so the notice cannot drift from what the system does. **Since ERRORS E105**
+the periods are the `retention_policy` row the dashboard edits and the purges obey, not the
+environment's first-boot seed. It also carries the
 GeoLite2, IP2Location LITE and IPinfo attributions. The inference sources are the full M3
 set, named from M2 so the notice is already complete when M3 enables them -- **re-verify
 against the enabled sources at M3 and before the M9 deploy.**
 
 ### `GET /healthz` · `GET /readyz`
 
-No auth, no detail. `/healthz` is liveness. `/readyz` returns `503` when the database is
-unreachable or migrations are pending (F15.AC5).
+No auth. `/healthz` is liveness, with no detail. `/readyz` returns `503` when the database is
+unreachable or migrations are pending (F15.AC5); each check says ok or what is wrong, and
+names no version (PostGIS is `installed`, ERRORS E105).
 
 ---
 
@@ -224,7 +227,7 @@ generated TypeScript client are regenerated from it and checked for drift by CI 
 | `PATCH` | `/api/v1/auth/me/preferences` | any | `{theme?, timezone?, health_refresh_seconds?}` → the `/me` body. Theme `semi_dark` (default), `light` or `dark`; timezone an IANA name. **Added in M5** (F9.AC16). `health_refresh_seconds` `5`, `15` (default), `30` or `60`: how often System Health polls for this admin, also on `/me` (F10.AC1, **added in M7**). Display only, so not audited |
 | `POST` | `/api/v1/auth/reset/request` | — | `{email}` → **always `202`**. The link goes to the account's chosen channel, Telegram or a verified email address, else the other verified one, **after** the response is sent (ADR-0035, ERRORS E93). Audited as `admin.password_reset_requested` `{channel, delivery: "queued"}` and then `admin.password_reset_delivered` `{channel, delivered}`. Only the newest link is live: a request retires the earlier ones, and a completed reset retires the rest (ERRORS E98) |
 | `POST` | `/api/v1/auth/reset/confirm` | — | `{token, new_password}` → `204`, revokes every session |
-| `POST` | `/api/v1/auth/password` | any | `{current_password, new_password}` → `204`, revokes every **other** session |
+| `POST` | `/api/v1/auth/password` | any | `{current_password, new_password}` → `204`, revokes every **other** session. A wrong current password is `422` on `current_password` (`INCORRECT`), counts toward the lockout and is audited (ERRORS E103) |
 | `POST` | `/api/v1/auth/enroll` | — | `{token, password, email_token?}` → `200 {secret, otpauth_uri, recovery_codes[], hint, confirm_token}` — **returned exactly once**. `email_token` is the `ev` of an emailed invitation; a genuine one verifies the address (ADR-0035) |
 | `POST` | `/api/v1/auth/totp/confirm` | — | `{confirm_token, code}` → `204` + `Set-Cookie`. Activates the account **and signs in** |
 | `POST` | `/api/v1/auth/totp/regenerate-codes` | any | `{current_password, code}` → `200 [10 codes]`, invalidates the old set. **Both factors again** (ERRORS E100): a wrong pair is `403 STEP_UP_FAILED`, naming neither, and counts toward the lockout; reaching it also revokes this session. `423` while locked |
@@ -1367,7 +1370,7 @@ redirects, or a 404. Any internal failure is logged and the redirect still happe
 | `POST /api/v1/auth/reset/request` | 3/hr (burst 3) | identifier |
 | `POST /api/v1/auth/recovery-code` | 10/hr (burst 5); 5/hr (burst 3) | IP prefix; identifier |
 | `GET /api/v1/visits/{id}/ip` | 10/hr | admin |
-| All other `/api/v1` | 120/min | session |
+| All other `/api/v1` | 120/min (burst 60) | session (built in M9.2, ERRORS E107) |
 | **Outbound** Nominatim | 1/s, cached | global |
 | **Outbound** external geo APIs | per-source budget + breaker | global |
 | **Outbound** Telegram | per-bot budget + backoff | global |

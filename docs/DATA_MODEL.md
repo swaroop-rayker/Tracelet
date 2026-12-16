@@ -1230,10 +1230,15 @@ the counts.
 |---|---|---|
 | `tracelet_app` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on data tables; **`INSERT` and `SELECT` only on `audit_log`**, and since M8 on `accuracy_runs` | Makes the audit log append-only at the engine level, not by convention — NFR5.AC5 |
 | `tracelet_maint` | Additionally `DELETE` on `audit_log`; `VACUUM`; **`CREATEDB`** (M7, for the scratch database `tracelet_verify`, made from the template `tracelet_verify_template` -- ADR-0022); used by purge, backup and restore-verify, through `TRACELET_MAINT_DATABASE_URL` | Separates routine traffic from destructive maintenance |
-| `tracelet_migrate` | DDL | Used only by Alembic, never by the running application |
+| `tracelet_migrate` | DDL | Used only by Alembic, never by the running application; since ERRORS E104 the running api is not even given its credentials (`cli` runs Alembic) |
 
 A SQL-injection foothold in the application path therefore cannot erase the evidence of
 itself.
+
+**No predefined roles.** `tracelet_app` is not a member of `pg_read_all_stats` or any other
+predefined role: nothing reads `pg_stat_*`, and that one reads every session's current query
+(ERRORS E105). `db/init/03-least-privilege.sh` revokes it from a cluster initialised before;
+an integration test asks the app role itself.
 
 **How the grant is actually arrived at.** `ALTER DEFAULT PRIVILEGES` grants all four verbs
 on every table Alembic creates, so `audit_log` **revokes** `UPDATE` and `DELETE` from

@@ -236,6 +236,8 @@ task_db_setup() {
     require_env
     # MSYS_NO_PATHCONV: Git Bash would rewrite the container path into a Windows one.
     MSYS_NO_PATHCONV=1 $DC exec -T db bash /docker-entrypoint-initdb.d/02-restore-check.sh
+    # Least privilege for a cluster initialised before ERRORS E105. Idempotent.
+    MSYS_NO_PATHCONV=1 $DC exec -T db bash /docker-entrypoint-initdb.d/03-least-privilege.sh
 }
 
 # Migrations run in the PRODUCTION image, because that is the one that ships.
@@ -410,6 +412,14 @@ native_path() {
 # anchor appended to certifi's bundle.
 release_check() {
     image="$1"
+    # Caddy's data and config directories must be empty in the image: validating at build
+    # time once left Caddy's internal CA private keys in /data (ERRORS E102).
+    state="$(docker run --rm --entrypoint sh "$image" -c \
+        'find /data /config -type f 2>/dev/null | head -n 3' 2>/dev/null || true)"
+    if [ -n "$state" ]; then
+        red "$image carries state in /data or /config (keys must never ship): $state"
+        return 1
+    fi
     anchors="$(docker run --rm --entrypoint sh "$image" -c \
         'ls /usr/local/share/ca-certificates/ 2>/dev/null | grep "\.crt$" || true')"
     if [ -n "$anchors" ]; then
@@ -509,6 +519,13 @@ task_host_check() {
     if [ -f /etc/cron.d/tracelet-duckdns ] || sudo -n test -f /etc/tracelet/duckdns.curl 2>/dev/null; then
         warn "the retired DuckDNS updater or its token is still on this VM"
     fi
+    # ERRORS E106: no X11 forwarding over SSH, no LLMNR or multicast DNS listener.
+    if command -v sshd >/dev/null 2>&1 && sudo -n sshd -T 2>/dev/null | grep -qi '^x11forwarding yes'; then
+        warn "sshd allows X11 forwarding"
+    fi
+    if ss -lnu 2>/dev/null | grep -q ':5355 '; then
+        warn "systemd-resolved answers LLMNR on port 5355"
+    fi
     used="$(df -P / | awk 'NR==2 {print $5}' | tr -d '%')"
     [ "${used:-0}" -lt 80 ] || warn "the root disk is ${used}% full"
     if [ -n "$ok" ]; then grn "Host baseline: OK"; else ylw "Run: ./scripts/tl host-setup"; fi
@@ -525,6 +542,20 @@ task_host_setup() {
     step "vm.swappiness: 10 (drop page cache before swapping program memory)"
     sudo install -m 0644 deploy/host/sysctl-tracelet.conf /etc/sysctl.d/60-tracelet.conf
     echo 10 | sudo tee /proc/sys/vm/swappiness > /dev/null
+    step "sshd: no X11 forwarding (ERRORS E106)"
+    sudo install -D -m 0644 deploy/host/sshd-tracelet.conf /etc/ssh/sshd_config.d/60-tracelet.conf
+    # Validated before reloading: a broken sshd config on a box reached only by SSH is a
+    # lockout. Removed again if the check fails.
+    if sudo sshd -t; then
+        sudo systemctl reload ssh
+    else
+        sudo rm -f /etc/ssh/sshd_config.d/60-tracelet.conf
+        red "sshd rejected the drop-in; it was removed and sshd left as it was."
+    fi
+    step "systemd-resolved: no LLMNR or multicast DNS (ERRORS E106)"
+    sudo install -D -m 0644 deploy/host/resolved-tracelet.conf \
+        /etc/systemd/resolved.conf.d/60-tracelet.conf
+    sudo systemctl restart systemd-resolved
     step "Ops Agent and OS-config agent: stopped and disabled, kept installed"
     if systemctl list-unit-files google-cloud-ops-agent.service >/dev/null 2>&1; then
         sudo systemctl disable --now google-cloud-ops-agent.service 2>/dev/null || true

@@ -338,3 +338,16 @@ async def test_a_commit_failure_is_reported_as_a_failure(
     assert (await helpers.reload_admin(owner_id)).role is AdminRole.OWNER, (
         "and nothing may have been written"
     )
+
+
+async def test_the_app_role_holds_no_extra_role(db_app: object) -> None:
+    """ERRORS E105. pg_read_all_stats let the app read every session's current query, and
+    nothing in it reads pg_stat_*. Asked as the app role itself."""
+    del db_app
+    async with session_scope() as db:
+        member = (
+            await db.execute(
+                text("SELECT pg_has_role(current_user, 'pg_read_all_stats', 'MEMBER')")
+            )
+        ).scalar_one()
+    assert member is False

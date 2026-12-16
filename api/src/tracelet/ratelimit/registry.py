@@ -84,6 +84,12 @@ REGISTRY: Final[tuple[Entry, ...]] = (
         "Per network, across every account: each use costs ten password-strength checks.",
     ),
     Entry(
+        gcra.API_PER_SESSION,
+        "admin",
+        "Dashboard requests per session",
+        "Every signed-in API request (F11.AC6). Pages read in bursts; the burst covers them.",
+    ),
+    Entry(
         gcra.EMAIL_VERIFY_PER_ADMIN,
         "admin",
         "Verification emails per admin",

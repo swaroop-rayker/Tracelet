@@ -118,3 +118,19 @@ def test_the_access_log_never_writes_the_peer_address() -> None:
     assert "request>remote_ip delete" in snippet
     assert "request>client_ip ip_mask" in snippet
     assert "request>headers delete" in snippet
+
+
+def test_the_access_log_keeps_no_one_time_token() -> None:
+    """ERRORS E101. Setup, reset and verification links carry their token in the query,
+    and the database keeps only its hash: the log must not keep the token."""
+    snippet = _site_block(CADDYFILE, "(access_log)")
+    uri_filter = snippet.split("request>uri query {", 1)[1].split("}", 1)[0]
+    for key in ("token", "ev", "id"):
+        assert f"delete {key}" in uri_filter
+
+
+def test_no_unfiltered_access_logger_remains() -> None:
+    """ERRORS E101. Only the filtered per-site logs may write access lines; the default
+    logger wrote a full address for any request that matched neither site."""
+    default = CADDYFILE.split("log default {", 1)[1].split("}", 1)[0]
+    assert "exclude http.log.access admin.api" in default

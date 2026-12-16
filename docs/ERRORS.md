@@ -3244,6 +3244,118 @@ change that creates a credential is a step-up, not a preference.
 
 ---
 
+### E101 — Caddy's log kept one-time tokens, and wrote whole addresses for stray requests
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (L2, L3, I7). Production's Caddy log held two `/verify-email?token=` lines: setup, reset and verification links carry their token in the query, and the access log kept `request>uri` whole. It also held one access line with the client and peer address in full -- a scanner's plain-HTTP `GET /` with the bare IP as Host -- and a line for every healthcheck call to the admin API, 120 an hour.
+
+**Root cause.** The `(access_log)` filter masked addresses and dropped headers but not the query. It is attached to the per-site loggers; a request matching neither site went to Caddy's default logger, which has no filter, as do the admin API's own lines.
+
+**Fix.** `request>uri query { delete token; delete ev; delete id }` in `(access_log)`, and a global `log default { exclude http.log.access admin.api }` so only the filtered site logs write access lines. Verified on the local stack: `/enroll?token=..&ev=..` is logged as `/enroll`, and no admin-API line appears.
+
+**Prevention.** `test_the_access_log_keeps_no_one_time_token`, `test_no_unfiltered_access_logger_remains` (tests/unit/test_caddyfile.py).
+
+**Related:** F12.AC13, ADR-0033, E26.
+
+---
+
+### E102 — The public Caddy image carried Caddy's internal CA private keys, and the dashboard's source maps
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (L1, I1). Every `swarooprayker/tracelet-caddy` tag held `/data/caddy/pki/authorities/local/root.key` and `intermediate.key`; the repositories are public on Docker Hub. Production also served 52 `.map` files, the dashboard's whole source.
+
+**Root cause.** `caddy validate` at build time provisions the `localhost` site's TLS, which generates the internal CA under `XDG_DATA_HOME`, `/data`, inside the image layer. `sourcemap: true` in vite.config.ts.
+
+**Fix.** `web/Dockerfile` validates with `XDG_DATA_HOME`/`XDG_CONFIG_HOME` in a scratch directory removed in the same layer; `sourcemap: false`. Nothing trusted the leaked CA (no Caddy root in the owner's Windows stores; production serves only the Origin CA certificate).
+
+**Prevention.** `tl release` now refuses an image with any file under `/data` or `/config`.
+
+**Related:** ADR-0026, ADR-0033, F12.AC3.
+
+---
+
+### E103 — A wrong current password on a password change was unlimited and unrecorded
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (L11). `POST /auth/password` answered a wrong current password with a 401 and nothing else: no count toward the lockout, no audit row, and every attempt an Argon2 verification. Someone riding a session could guess the password at leisure.
+
+**Root cause.** The check predates the lockout's broadening (E97) and the step-up (E100).
+
+**Fix.** It now counts toward the lockout, ends the session at the lockout, is audited `admin.step_up_failed` `{purpose: change_password}`, and is a `422` on `current_password` (`INCORRECT`) rather than a 401 that reads as a dead session. A locked account gets `423`.
+
+**Prevention.** `test_changing_a_password_requires_the_current_one` asserts all four.
+
+**Related:** F8.AC9, F8.AC14, E97, E100.
+
+---
+
+### E104 — The running api could reach more than it uses
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (L4, L9, L13). Inside the api container: the PostgreSQL superuser's password, the raw role passwords and the migrate role's URL (owner of every table). Every container ran with Docker's default capabilities -- Caddy as root -- without `no-new-privileges` or a process limit. And a release host whose `.env` lost `TRACELET_ENV` would boot as development, with every production check off.
+
+**Root cause.** `env_file: .env` hands a service the whole file; the defaults were never narrowed; `Settings.env` defaults to `development`.
+
+**Fix.** The `api` service blanks `POSTGRES_PASSWORD`, the three raw role passwords and `TRACELET_MIGRATE_DATABASE_URL` (Alembic runs in `cli`, which keeps them), and `Settings.migrate_database_url` is now optional. `api`: `cap_drop: [ALL]`. Caddy: only `NET_BIND_SERVICE` and `DAC_READ_SEARCH` (to read the Origin key, mode 0600). All three: `no-new-privileges`, `pids_limit`. The production image sets `TRACELET_ENV=production`. Verified locally: healthy, `CapEff` 0 for the api and 0x404 for Caddy, `NoNewPrivs: 1`, the credentials empty in the api and present in `cli`.
+
+**Prevention.** `test_the_server_needs_no_migrate_credentials` (tests/unit/test_config.py). Port 80 stays published for the `direct` profile's redirect; the GCP firewall closes it under `cloudflare`.
+
+**Related:** ADR-0012, ADR-0026, ADR-0038, DATA_MODEL 12, ARCHITECTURE 5.1.
+
+---
+
+### E105 — Four small exposures: a grant, a version, a stale notice, readable dumps
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (L5, I3, I4, I5). `tracelet_app` was a member of `pg_read_all_stats`, which nothing uses and which reads every session's current query. Public `/readyz` named the PostGIS version. `/privacy` stated the environment's first-boot retention, not the `retention_policy` row the dashboard edits and the purges obey. Backups were written 0644.
+
+**Root cause.** The grant came with M7's System Health and outlived its use; `/readyz` echoed the check's detail; the notice read `Settings`; `pg_dump` writes under the default umask.
+
+**Fix.** `db/init/01` no longer grants it and the new idempotent `db/init/03-least-privilege.sh` revokes it on an existing cluster (`tl db-setup` runs it). `/readyz` says `installed`. `/privacy` reads the policy row (read-only, falling back to the seed if the database cannot answer). Backups and adopted dumps are `chmod 0600` before they are renamed into place.
+
+**Prevention.** `test_the_app_role_holds_no_extra_role`, `test_readyz_reports_all_three_checks`, `test_the_privacy_notice_states_the_retention_the_dashboard_set`, `test_a_backup_is_complete_checksummed_and_downloadable`.
+
+**Related:** F2.AC13, F12.AC9, F15.AC5, DATA_MODEL 12, NFR5.AC5.
+
+---
+
+### E106 — The VM forwarded X11 over SSH and answered LLMNR
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (L10, I6). `sshd -T` showed `x11forwarding yes`; `systemd-resolved` listened for LLMNR on 0.0.0.0:5355.
+
+**Root cause.** Debian's defaults; the host baseline (ADR-0026) did not cover sshd or resolved.
+
+**Fix.** Two baseline files, installed by `tl host-setup`: `deploy/host/sshd-tracelet.conf` (`X11Forwarding no`, validated with `sshd -t` before the reload, removed if refused) and `deploy/host/resolved-tracelet.conf` (`LLMNR=no`, `MulticastDNS=no`).
+
+**Prevention.** `tl host-check` warns while either is back.
+
+**Related:** ADR-0026, RUNBOOK 7, RISKS R31.
+
+---
+
+### E107 — Dashboard requests had no per-session limit (F11.AC6)
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (L6). SPEC F11.AC6, ADR-0010 and API section 13 specify "all other /api/v1: 120/min per session"; nothing implemented it. A runaway or hostile session could queue raw analytics queries (RISKS R25) on the single vCPU.
+
+**Root cause.** The limit was specified at Gate 2 and never built; no test asserted it.
+
+**Fix.** `current_principal` checks `API_PER_SESSION` (120 a minute, burst 60) after authentication, keyed on the session, and answers `429` with `Retry-After`. Editable on System Health (F11.AC9).
+
+**Prevention.** `test_dashboard_requests_are_limited_per_session`.
+
+**Related:** F11.AC6, F11.AC9, ADR-0010, API 13.
+
+---
+
 Add entries here as bugs are found and fixed. Use the next available `E<n>` identifier and
 the same structure: symptom, root cause, fix, **prevention**.
 

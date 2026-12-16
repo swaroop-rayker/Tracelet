@@ -21,8 +21,9 @@ from tracelet.auth.models import Admin, AdminStatus
 from tracelet.auth.models import Session as SessionRow
 from tracelet.config import Settings, get_settings
 from tracelet.db.request_session import request_session
-from tracelet.errors import ForbiddenRole, TotpNotEnrolled, Unauthenticated
+from tracelet.errors import ForbiddenRole, RateLimited, TotpNotEnrolled, Unauthenticated
 from tracelet.net import ClientAddress
+from tracelet.ratelimit import gcra
 
 log = structlog.get_logger(__name__)
 
@@ -126,6 +127,14 @@ async def current_principal(request: Request, db: DbSession, settings: Config) -
     """An authenticated caller, with CSRF verified on state-changing requests."""
     principal = await _resolve_principal(request, db, settings)
     csrf.verify(request, csrf_secret=principal.csrf_secret, hosts=settings.dashboard_hosts)
+    # F11.AC6 (ERRORS E107): per session, after authentication, so an anonymous caller
+    # cannot spend anyone's allowance.
+    decision = await gcra.check(db, key=str(principal.session.id), limit=gcra.API_PER_SESSION)
+    if not decision.allowed:
+        raise RateLimited(
+            "Too many requests from this session. Wait a moment.",
+            retry_after=decision.retry_after_seconds,
+        )
     return principal
 
 

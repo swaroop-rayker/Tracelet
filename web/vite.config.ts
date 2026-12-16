@@ -35,7 +35,9 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     outDir: 'dist',
-    sourcemap: true,
+    // No source maps in the shipped bundle: the dashboard's whole source would be one
+    // request away on a public host (ERRORS E102). Debug a production build locally.
+    sourcemap: false,
     // Fail the build rather than ship something that will be slow on a shared
     // vCPU. ECharts is imported per-module, never as the barrel export, or this
     // ceiling is hit immediately (ADR-0003); the map and charts are split into
