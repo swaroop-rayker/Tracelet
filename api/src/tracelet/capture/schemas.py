@@ -101,6 +101,9 @@ class Honeypot(_Part):
 
 class Timing(_Part):
     pageLoadMs: int | None = Field(default=None, ge=0, le=600_000)  # noqa: N815 - wire name
+    # `prepMs` since ADR-0034: how long the page spent gathering its report. The older
+    # `collectMs` is still read from pages served before the rename.
+    prepMs: int | None = Field(default=None, ge=0, le=600_000)  # noqa: N815 - wire name
     collectMs: int | None = Field(default=None, ge=0, le=600_000)  # noqa: N815 - wire name
 
 
@@ -115,6 +118,20 @@ class EnrichmentPayload(_Part):
     geolocation: Geolocation | None = None
     honeypot: Honeypot | None = None
     timing: Timing | None = None
+
+
+# The capture page's token: base64url, a visit id, an expiry and a MAC (capture/nonce.py).
+# Bounded so a hostile body cannot pass a megabyte into the verifier.
+Token = Annotated[
+    str, StringConstraints(min_length=16, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+]
+
+
+class HandoffPayload(EnrichmentPayload):
+    """``POST /r`` (ADR-0034): the same report, with the page's token in the body rather
+    than the path, so the link host needs no route outside ``/r``."""
+
+    token: Token
 
 
 # Large enough for any real payload several times over; small enough that the endpoint

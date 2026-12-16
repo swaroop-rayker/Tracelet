@@ -154,7 +154,9 @@ function PasswordStep({
     }
     setBusy(true);
     setError(null);
-    const result = await enroll(token, password);
+    // ADR-0035: an invitation sent by email carries `ev`; finishing proves the address.
+    const emailToken = new URLSearchParams(window.location.search).get('ev');
+    const result = await enroll(token, password, emailToken);
     setBusy(false);
     if (!result.ok) {
       setError(result.error);

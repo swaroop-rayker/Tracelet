@@ -21,7 +21,10 @@ requires-python = ">=3.13"
 # enough for a single-maintainer deployment without adding one.
 # ---------------------------------------------------------------------------
 dependencies = [
-    "fastapi>=0.115,<0.121",
+    # 0.136.x: the newest line that still lists included routes as APIRoute; 0.137 nests
+    # them, which the route-name guard (B6, tests/unit/test_route_names.py) does not walk
+    # yet. Starlette 1.x comes with it (the 0.49 advisories, M9.2 audit).
+    "fastapi>=0.136.3,<0.137",
     "uvicorn[standard]>=0.34,<0.40",
     "gunicorn>=23.0,<24.0",
     "pydantic>=2.9,<3.0",
@@ -36,7 +39,7 @@ dependencies = [
     # M1 — admin authentication and the encryption envelope.
     "argon2-cffi>=23.1,<26.0",
     "pyotp>=2.9,<3.0",
-    "cryptography>=43.0,<48.0",
+    "cryptography>=49.0.0,<52.0",
     "httpx>=0.28,<0.29",
     # M2 -- the server-rendered capture page. Autoescaping is the reason, not
     # convenience: the destination URL and the nonce are interpolated into HTML
@@ -50,12 +53,18 @@ dependencies = [
     # M7 -- host metrics for System Health, read from the host's /proc mounted
     # read-only (F10.AC15). One compiled extension, no dependencies.
     "psutil>=7.0,<8.0",
+    # M9.2 (ADR-0035) -- the admin addresses an owner enters, now that email is sent:
+    # RFC 5321/5322 syntax with IDNA 2008, and MX / null-MX / A lookups through
+    # dnspython's asynchronous resolver. Pure Python; the admin path only -- the capture
+    # path never imports them. M1 rejected the pair (ERRORS E9) because nothing was sent.
+    "email-validator>=2.2,<3.0",
+    "dnspython>=2.7,<3.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8.3,<9.0",
-    "pytest-asyncio>=0.24,<1.2",
+    "pytest>=9.0.3,<10.0",
+    "pytest-asyncio>=1.2,<2.0",
     "ruff>=0.8,<0.16",
     "mypy>=1.13,<2.0",
     # psutil ships no type information; mypy --strict needs the stubs.
@@ -75,7 +84,12 @@ where = ["src"]
 # The capture page is rendered from templates shipped inside the package, so the
 # production image needs them in the wheel -- not only in a source checkout.
 [tool.setuptools.package-data]
-tracelet = ["capture/templates/*.html", "inference/data/*.json", "classify/data/*.json"]
+tracelet = [
+    "capture/templates/*.html",
+    "inference/data/*.json",
+    "classify/data/*.json",
+    "auth/data/*.json",
+]
 
 # ---------------------------------------------------------------------------
 # Ruff — lint and format (ES2)

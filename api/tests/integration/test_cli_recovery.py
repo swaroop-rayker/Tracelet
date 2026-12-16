@@ -367,14 +367,14 @@ async def test_bootstrap_reissues_a_link_for_an_existing_address(
     """Idempotent on the address that already exists, which is what makes it safe to
     re-run after losing the first link.
     """
-    before = await live_enrollment_tokens(exclusive_owner.id)
 
     assert await admin_cli._bootstrap(exclusive_owner.email, "Owner") == 0
 
     printed = capsys.readouterr().out
     assert "already exists" in printed
     assert token_from_output(printed)
-    assert await live_enrollment_tokens(exclusive_owner.id) == before + 1
+    # Exactly one live link: a fresh one retires any earlier (ERRORS E98).
+    assert await live_enrollment_tokens(exclusive_owner.id) == 1
 
 
 async def test_list_shows_role_status_and_the_code_count(

@@ -1,6 +1,7 @@
 /**
- * Settings › Security (DESIGN §10.8): password, two-factor, recovery codes and the Telegram
- * recovery chat. Every request is one M1's Account page already sent; what changed is the
+ * Settings › Security (DESIGN §10.8): password, two-factor, recovery codes, the Telegram
+ * recovery chat and -- ADR-0035 -- the email address, the channel security messages go to,
+ * and sign-in alerts. Every request is one M1's Account page already sent; what changed is the
  * presentation: one card per control, forms in dialogs, a confirmation before regenerating
  * codes (UI-16), and new codes in a dialog that stays until "I have saved these" (E25).
  *
@@ -13,7 +14,10 @@ import {
   changePassword,
   confirmTelegramVerification,
   regenerateRecoveryCodes,
+  startEmailVerification,
   startTelegramVerification,
+  updatePreferences,
+  type RecoveryChannel,
 } from '@/api/auth';
 import { fieldMessage, type ApiError } from '@/api/client';
 import { PasswordRules } from '@/components/PasswordRules';
@@ -26,10 +30,12 @@ import {
   Dialog,
   ErrorNotice,
   Field,
+  SegmentedControl,
   SettingRow,
+  Switch,
   toast,
 } from '@/components/ui';
-import { ConfirmDialog, ShownOnceDialog } from '@/pages/settings/dialogs';
+import { ShownOnceDialog } from '@/pages/settings/dialogs';
 import { useSession } from '@/session';
 
 const CODE_COUNT = 10;
@@ -49,6 +55,14 @@ export default function SecurityPage(): React.JSX.Element {
       >
         <RecoveryCodesRow />
         <TelegramRow />
+        <EmailRow />
+      </Card>
+      <Card
+        title="Where security messages go"
+        description="Reset links, and sign-in alerts if you turn them on. Only a verified channel can be chosen."
+      >
+        <ChannelRow />
+        <SigninAlertsRow />
       </Card>
     </div>
   );
@@ -224,8 +238,6 @@ function TwoFactorRow(): React.JSX.Element {
 function RecoveryCodesRow(): React.JSX.Element {
   const { me, onRefresh } = useSession();
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ApiError | null>(null);
   const [fresh, setFresh] = useState<readonly string[] | null>(null);
   const left = me.recovery_codes_remaining;
 
@@ -253,7 +265,6 @@ function RecoveryCodesRow(): React.JSX.Element {
         <Button
           variant="danger"
           onClick={() => {
-            setError(null);
             setConfirming(true);
           }}
         >
@@ -261,34 +272,18 @@ function RecoveryCodesRow(): React.JSX.Element {
         </Button>
       </SettingRow>
 
-      <ConfirmDialog
+      <RegenerateDialog
         open={confirming}
-        title="Regenerate recovery codes?"
-        confirmLabel="Regenerate"
-        busyLabel="Generating…"
-        busy={busy}
-        error={error}
+        left={left}
         onClose={() => {
           setConfirming(false);
         }}
-        onConfirm={() => {
-          setBusy(true);
-          setError(null);
-          void regenerateRecoveryCodes(me.csrf_token).then((result) => {
-            setBusy(false);
-            if (!result.ok) {
-              setError(result.error);
-              return;
-            }
-            setConfirming(false);
-            setFresh(result.data);
-            onRefresh();
-          });
+        onDone={(codes) => {
+          setConfirming(false);
+          setFresh(codes);
+          onRefresh();
         }}
-      >
-        Your {String(left)} unused code{left === 1 ? '' : 's'} stop working immediately. You will be
-        shown ten new ones, once.
-      </ConfirmDialog>
+      />
 
       <ShownOnceDialog
         open={fresh !== null}
@@ -303,6 +298,111 @@ function RecoveryCodesRow(): React.JSX.Element {
         {fresh !== null && <RecoveryCodes codes={fresh} />}
       </ShownOnceDialog>
     </>
+  );
+}
+
+/**
+ * Asks for both factors again before minting codes (ERRORS E100): each code signs in without
+ * either, so the session alone is not enough. A wrong pair names neither factor.
+ */
+function RegenerateDialog({
+  open,
+  left,
+  onClose,
+  onDone,
+}: {
+  readonly open: boolean;
+  readonly left: number;
+  readonly onClose: () => void;
+  readonly onDone: (codes: readonly string[]) => void;
+}): React.JSX.Element {
+  const { me } = useSession();
+  const [password, setPassword] = useState('');
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+
+  const reset = (): void => {
+    setPassword('');
+    setCode('');
+    setError(null);
+  };
+
+  async function submit(): Promise<void> {
+    setBusy(true);
+    setError(null);
+    const result = await regenerateRecoveryCodes(me.csrf_token, password, code.trim());
+    setBusy(false);
+    if (!result.ok) {
+      setCode('');
+      setError(result.error);
+      return;
+    }
+    reset();
+    onDone(result.data);
+  }
+
+  return (
+    <Dialog
+      open={open}
+      size="sm"
+      title="Regenerate recovery codes?"
+      dismissible={!busy}
+      onClose={() => {
+        reset();
+        onClose();
+      }}
+    >
+      <form
+        className="stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        <p>
+          Your {String(left)} unused code{left === 1 ? '' : 's'} stop working immediately. You will
+          be shown ten new ones, once. Confirm it is you: each code signs in without your password
+          or authenticator.
+        </p>
+        <Field
+          label="Current password"
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={setPassword}
+          revealable
+          autoFocus
+          error={fieldMessage(error, 'current_password')}
+        />
+        <Field
+          label="Authenticator code"
+          autoComplete="one-time-code"
+          inputMode="numeric"
+          maxLength={10}
+          mono
+          value={code}
+          onChange={setCode}
+          error={fieldMessage(error, 'code')}
+        />
+        {error !== null && <ErrorNotice error={error} />}
+        <div className="dialog__actions">
+          <Button
+            variant="ghost"
+            disabled={busy}
+            onClick={() => {
+              reset();
+              onClose();
+            }}
+          >
+            Cancel
+          </Button>
+          <Button variant="danger" type="submit" busy={busy} busyLabel="Generating…">
+            Regenerate
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
@@ -487,5 +587,149 @@ function TelegramDialog({
         </form>
       )}
     </Dialog>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Email (ADR-0035)
+// ---------------------------------------------------------------------------
+
+function EmailRow(): React.JSX.Element {
+  const { me } = useSession();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [sent, setSent] = useState(false);
+
+  async function send(): Promise<void> {
+    setBusy(true);
+    setError(null);
+    const result = await startEmailVerification(me.csrf_token);
+    setBusy(false);
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    setSent(true);
+    toast(`Verification link sent to ${me.email}.`);
+  }
+
+  const description = !me.email_available
+    ? 'This server cannot send email: the owner has not configured an email provider.'
+    : me.email_bounced
+      ? `Messages to ${me.email} bounced${me.email_bounce_reason === null ? '' : ` (${me.email_bounce_reason})`}. Check the address with the owner.`
+      : me.email_verified
+        ? `${me.email} is verified and can receive reset links and sign-in alerts.`
+        : sent
+          ? `A link is on its way to ${me.email}. Open it and press Confirm; it works for 24 hours.`
+          : `Confirm that ${me.email} is yours, so reset links and sign-in alerts can go there.`;
+
+  return (
+    <SettingRow title="Email address" description={description}>
+      <span className="setting-row__actions">
+        {me.email_bounced ? (
+          <Badge tone="error">Bounced</Badge>
+        ) : me.email_verified ? (
+          <Badge tone="ok">Verified</Badge>
+        ) : (
+          <Badge tone="warn">Not verified</Badge>
+        )}
+        {!me.email_verified && me.email_available && (
+          <Button
+            variant="secondary"
+            busy={busy}
+            busyLabel="Sending…"
+            onClick={() => {
+              void send();
+            }}
+          >
+            {sent ? 'Send again' : 'Send verification link'}
+          </Button>
+        )}
+      </span>
+      {error !== null && <ErrorNotice error={error} />}
+    </SettingRow>
+  );
+}
+
+function ChannelRow(): React.JSX.Element {
+  const { me, setMe } = useSession();
+  const [error, setError] = useState<ApiError | null>(null);
+  const telegramReady = me.telegram_available && me.telegram_verified;
+  const emailReady = me.email_available && me.email_verified;
+
+  async function choose(value: string): Promise<void> {
+    const channel: RecoveryChannel = value === 'email' ? 'email' : 'telegram';
+    setError(null);
+    const result = await updatePreferences(me.csrf_token, { recovery_channel: channel });
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    setMe(result.data);
+    toast(
+      channel === 'email'
+        ? 'Security messages now go by email.'
+        : 'Security messages now go to Telegram.',
+    );
+  }
+
+  return (
+    <SettingRow
+      title="Channel"
+      description="If the chosen channel stops working, messages fall back to the other verified one."
+    >
+      <SegmentedControl
+        label="Send security messages by"
+        value={me.recovery_channel}
+        onChange={(value) => {
+          void choose(value);
+        }}
+        options={[
+          { value: 'telegram', label: 'Telegram', disabled: !telegramReady },
+          { value: 'email', label: 'Email', disabled: !emailReady },
+        ]}
+      />
+      {error !== null && <ErrorNotice error={error} />}
+    </SettingRow>
+  );
+}
+
+function SigninAlertsRow(): React.JSX.Element {
+  const { me, setMe } = useSession();
+  const [error, setError] = useState<ApiError | null>(null);
+  const anyReady =
+    (me.telegram_available && me.telegram_verified) || (me.email_available && me.email_verified);
+
+  async function toggle(on: boolean): Promise<void> {
+    setError(null);
+    const result = await updatePreferences(me.csrf_token, { signin_alerts: on });
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    setMe(result.data);
+    toast(on ? 'Sign-in alerts on.' : 'Sign-in alerts off.');
+  }
+
+  return (
+    <SettingRow
+      title="Sign-in alerts"
+      description={
+        anyReady
+          ? 'A message every time your account is signed in to, with the network and browser.'
+          : 'Verify Telegram or your email address first: alerts need somewhere to go.'
+      }
+    >
+      <Switch
+        label="Sign-in alerts"
+        hideLabel
+        checked={me.signin_alerts}
+        disabled={!anyReady && !me.signin_alerts}
+        onChange={(on) => {
+          void toggle(on);
+        }}
+      />
+      {error !== null && <ErrorNotice error={error} />}
+    </SettingRow>
   );
 }

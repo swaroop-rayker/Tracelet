@@ -17,6 +17,8 @@ export interface paths {
         /**
          * Invite an admin
          * @description Creates a pending account and returns a one-time enrollment URL. **No password is ever set here** -- the invitee sets their own through the link, so no default password exists and an owner cannot impersonate a colleague.
+         *
+         *     The address is checked first (ADR-0035): its syntax, a throwaway-mailbox service, a likely typo of a common mail domain (`LIKELY_TYPO`, overridden by `confirm_domain`), and DNS -- the domain, at any depth of subdomain, must exist and accept mail. With `send_email`, the invitation is also emailed; finishing enrolment from that email verifies the address.
          */
         post: operations["create_admin_api_v1_admins_post"];
         delete?: never;
@@ -380,6 +382,46 @@ export interface paths {
         patch: operations["update_annotation_api_v1_annotations__annotation_id__patch"];
         trace?: never;
     };
+    "/api/v1/auth/email/verify/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm an address with the link that was sent to it
+         * @description No session needed: the token is the proof. Single use; a token whose address is no longer the account's is refused like an unknown one.
+         */
+        post: operations["email_verify_confirm_api_v1_auth_email_verify_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/email/verify/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Email yourself a link that confirms your address
+         * @description Sends a single-use link, valid for 24 hours, to your account's address. Opening the link shows a Confirm button; pressing it verifies the address, so a mail scanner that prefetches links verifies nothing. 503 when email is not configured on this server or the provider cannot be reached.
+         */
+        post: operations["email_verify_start_api_v1_auth_email_verify_start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/enroll": {
         parameters: {
             query?: never;
@@ -468,8 +510,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change your own theme, display timezone or System Health refresh interval
-         * @description Display only. The theme is semi-dark unless changed (F9.AC16); the timezone is how timestamps are shown to you, not how analytics are bucketed (ADR-0016); the refresh interval is how often System Health polls for you (F10.AC1). Not audited: it changes nothing anyone else sees.
+         * Change your own preferences, and where your security messages go
+         * @description The theme is semi-dark unless changed (F9.AC16); the timezone is how timestamps are shown to you, not how analytics are bucketed (ADR-0016); the refresh interval is how often System Health polls for you (F10.AC1). Those are display only and not audited. `recovery_channel` (telegram or email) and `signin_alerts` decide where your reset links and sign-in alerts go (ADR-0035): a channel must be verified before it can be chosen, and every change is audited.
          */
         patch: operations["update_preferences_api_v1_auth_me_preferences_patch"];
         trace?: never;
@@ -561,7 +603,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Request a reset link over Telegram
+         * Request a reset link, by Telegram or email as the account chose
          * @description **Always returns 202**, whether or not the account exists, has a verified chat, or delivery succeeded. Reporting any of those would be a reliable account-enumeration oracle (F8.AC10). Outcomes go to the audit log.
          */
         post: operations["reset_request_api_v1_auth_reset_request_post"];
@@ -673,7 +715,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Issue a fresh set of recovery codes, invalidating the old ones */
+        /**
+         * Issue a fresh set of recovery codes, invalidating the old ones
+         * @description Needs the current password and an authenticator code as well as the session (ERRORS E100): each recovery code signs in without either, so a session alone -- an unlocked browser, a hostile extension -- must not mint ten of them. A wrong pair is 403 STEP_UP_FAILED, naming neither, and counts toward the account lockout.
+         */
         post: operations["regenerate_codes_api_v1_auth_totp_regenerate_codes_post"];
         delete?: never;
         options?: never;
@@ -1461,8 +1506,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Client enrichment for one visit
-         * @description Additive and always allowed to fail -- nothing a visitor sees depends on it (ADR-0004). Authorised by a single-use nonce bound to the visit and the IP prefix, valid for 60 seconds. Every field is optional and every field is a claim: the payload is attacker-controlled by construction.
+         * Client enrichment for one visit (pages served before ADR-0034)
+         * @description Additive and always allowed to fail -- nothing a visitor sees depends on it (ADR-0004). Authorised by a single-use token bound to the visit and the IP prefix, valid for 60 seconds. Every field is optional and every field is a claim: the payload is attacker-controlled by construction.
          */
         post: operations["enrich_api_v1_s__nonce__post"];
         delete?: never;
@@ -1516,7 +1561,7 @@ export interface paths {
         };
         /**
          * List visits
-         * @description Every F9.AC13 filter, composable. Automated traffic -- crawlers, bots and the rest -- is excluded unless include_automated is set, so the default view is people; the exclusion is a flag rather than hidden so that what is being left out stays visible. Location filters match the strict fields only. `search` matches link slug and label, ISP, city, browser, OS and webview host.
+         * @description Every F9.AC13 filter, composable. Automated traffic -- crawlers, bots and the rest -- is excluded unless include_automated is set, so the default view is people; the exclusion is a flag rather than hidden so that what is being left out stays visible. `audience=people` or `audience=automated` (ADR-0037) replaces that flag with the Visits page's two sections: people include a datacenter visit whose device was classified human on another visit (`vpn_person`), and automated traffic excludes it. Location filters match the best-guess (advisory) fields (ADR-0018). `search` matches link slug and label, ISP, city, browser, OS and webview host.
          */
         get: operations["list_visits_api_v1_visits_get"];
         put?: never;
@@ -1624,6 +1669,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/r": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The capture page's report for one visit
+         * @description Additive and always allowed to fail -- nothing a visitor sees depends on it (ADR-0004). Authorised by a single-use token bound to the visit and the IP prefix, valid for 60 seconds. Every field is optional and every field is a claim: the payload is attacker-controlled by construction. The page awaits this answer, at most 400 ms, before it leaves (ADR-0034); the token travels in the body as `token`.
+         */
+        post: operations["handoff_r_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/readyz": {
         parameters: {
             query?: never;
@@ -1706,12 +1771,20 @@ export interface components {
             display_name: string;
             /** Email */
             email: string;
+            /** Email Bounce Reason */
+            email_bounce_reason: string | null;
+            /** Email Bounced */
+            email_bounced: boolean;
+            /** Email Verified */
+            email_verified: boolean;
             /** Id */
             id: string;
             /** Last Login At */
             last_login_at: string | null;
             /** Locked Until */
             locked_until: string | null;
+            /** Recovery Channel */
+            recovery_channel: string;
             role: components["schemas"]["AdminRole"];
             status: components["schemas"]["AdminStatus"];
             /** Telegram Verified */
@@ -1811,12 +1884,31 @@ export interface components {
             /** Status */
             status: string;
         };
+        /**
+         * Audience
+         * @description The Visits page's two sections (ADR-0037). Raw-only, like every field no rollup is
+         *     keyed on.
+         * @enum {string}
+         */
+        Audience: "people" | "automated";
         /** AuthorOut */
         AuthorOut: {
             /** Id */
             id: string;
             /** Name */
             name: string;
+        };
+        /**
+         * AutomationBlock
+         * @description What makes an automated visit automated (ADR-0037), for the Automated traffic
+         *     section: an AI agent or crawler by name, a hosting network or Tor by its operator, or
+         *     the heaviest rule behind a bot, spam or spoofed verdict.
+         */
+        AutomationBlock: {
+            /** Kind */
+            kind: string;
+            /** Name */
+            name: string | null;
         };
         /**
          * BackupKind
@@ -2199,16 +2291,32 @@ export interface components {
         };
         /** CreateAdminRequest */
         CreateAdminRequest: {
+            /**
+             * Confirm Domain
+             * @default false
+             */
+            confirm_domain: boolean;
             /** Display Name */
             display_name: string;
             /** Email */
             email: string;
             /** @default analyst */
             role: components["schemas"]["AdminRole"];
+            /**
+             * Send Email
+             * @default false
+             */
+            send_email: boolean;
         };
         /** CreateAdminResponse */
         CreateAdminResponse: {
             admin: components["schemas"]["AdminSummary"];
+            /** Email Domain */
+            email_domain: string;
+            /** Email Error */
+            email_error: string | null;
+            /** Email Sent */
+            email_sent: boolean;
             /**
              * Enrollment Expires At
              * Format: date-time
@@ -2389,14 +2497,32 @@ export interface components {
             cpu_cores: number | null;
             /** Device Memory Gb */
             device_memory_gb: number | null;
+            /** Dpr */
+            dpr: number | null;
+            /** Dpr Source */
+            dpr_source: string | null;
             /** Gpu Renderer */
             gpu_renderer: string | null;
             /** Is Inapp Webview */
             is_inapp_webview: boolean;
+            /** Languages */
+            languages: string[] | null;
+            /** Languages Source */
+            languages_source: string | null;
+            /** Model */
+            model: string | null;
+            /** Model Source */
+            model_source: string | null;
             /** Os */
             os: string | null;
             /** Screen */
             screen: string | null;
+            /** Screen Source */
+            screen_source: string | null;
+            /** Timezone */
+            timezone: string | null;
+            /** Timezone Source */
+            timezone_source: string | null;
             /** Webview Host */
             webview_host: string | null;
         };
@@ -2482,8 +2608,15 @@ export interface components {
             /** To Visit */
             to_visit: string;
         };
+        /** EmailVerifyConfirm */
+        EmailVerifyConfirm: {
+            /** Token */
+            token: string;
+        };
         /** EnrollRequest */
         EnrollRequest: {
+            /** Email Token */
+            email_token?: string | null;
             /** Password */
             password: string;
             /** Token */
@@ -2505,8 +2638,23 @@ export interface components {
             /** Secret */
             secret: string;
         };
+        /** EnrollmentTokenRequest */
+        EnrollmentTokenRequest: {
+            /**
+             * Send Email
+             * @default false
+             */
+            send_email: boolean;
+        };
         /** EnrollmentTokenResponse */
         EnrollmentTokenResponse: {
+            /** Email Error */
+            email_error?: string | null;
+            /**
+             * Email Sent
+             * @default false
+             */
+            email_sent: boolean;
             /**
              * Expires At
              * Format: date-time
@@ -3362,10 +3510,25 @@ export interface components {
             display_name: string;
             /** Email */
             email: string;
+            /** Email Available */
+            email_available: boolean;
+            /** Email Bounce Reason */
+            email_bounce_reason: string | null;
+            /** Email Bounced */
+            email_bounced: boolean;
+            /** Email Verified */
+            email_verified: boolean;
             /** Health Refresh Seconds */
             health_refresh_seconds: number;
             /** Id */
             id: string;
+            /** Link Base Url */
+            link_base_url: string;
+            /**
+             * Recovery Channel
+             * @enum {string}
+             */
+            recovery_channel: "telegram" | "email";
             /** Recovery Codes Remaining */
             recovery_codes_remaining: number;
             /** Reporting Tz */
@@ -3378,7 +3541,11 @@ export interface components {
             session_expires_at: string;
             /** Session Id */
             session_id: string;
+            /** Signin Alerts */
+            signin_alerts: boolean;
             status: components["schemas"]["AdminStatus"];
+            /** Telegram Available */
+            telegram_available: boolean;
             /** Telegram Verified */
             telegram_verified: boolean;
             /** Theme */
@@ -3675,6 +3842,10 @@ export interface components {
         PreferencesRequest: {
             /** Health Refresh Seconds */
             health_refresh_seconds?: (5 | 15 | 30 | 60) | null;
+            /** Recovery Channel */
+            recovery_channel?: ("telegram" | "email") | null;
+            /** Signin Alerts */
+            signin_alerts?: boolean | null;
             /** Theme */
             theme?: ("semi_dark" | "light" | "dark") | null;
             /** Timezone */
@@ -3854,6 +4025,16 @@ export interface components {
             code: string;
             /** Email */
             email: string;
+        };
+        /**
+         * RegenerateCodesRequest
+         * @description Both factors again (ERRORS E100): a session alone does not mint recovery codes.
+         */
+        RegenerateCodesRequest: {
+            /** Code */
+            code: string;
+            /** Current Password */
+            current_password: string;
         };
         /** RegionCreate */
         RegionCreate: {
@@ -4573,6 +4754,10 @@ export interface components {
         };
         /** ValidationError */
         ValidationError: {
+            /** Context */
+            ctx?: Record<string, never>;
+            /** Input */
+            input?: unknown;
             /** Location */
             loc: (string | number)[];
             /** Message */
@@ -4582,10 +4767,13 @@ export interface components {
         };
         /** VisitDetail */
         VisitDetail: {
+            automation: components["schemas"]["AutomationBlock"] | null;
             /** Bot Score */
             bot_score: number | null;
             /** Candidates */
             candidates: components["schemas"]["CandidateOut"][];
+            /** Capture Mode */
+            capture_mode: string | null;
             classification: components["schemas"]["Classification"];
             /** Classifier Version */
             classifier_version: string | null;
@@ -4596,6 +4784,10 @@ export interface components {
             /** Consent State */
             consent_state: string;
             device: components["schemas"]["DeviceBlock"];
+            /** Fallback */
+            fallback: {
+                [key: string]: unknown;
+            } | null;
             /** Finalized At */
             finalized_at: string | null;
             geofence: components["schemas"]["GeofenceBlock"];
@@ -4639,6 +4831,8 @@ export interface components {
             } | null;
             /** Visitor Id */
             visitor_id: string | null;
+            /** Vpn Person */
+            vpn_person: boolean;
         };
         /**
          * VisitExport
@@ -4673,8 +4867,11 @@ export interface components {
         VisitStage: "server" | "enriched" | "server_only" | "rate_limited";
         /** VisitSummary */
         VisitSummary: {
+            automation: components["schemas"]["AutomationBlock"] | null;
             /** Bot Score */
             bot_score: number | null;
+            /** Capture Mode */
+            capture_mode: string | null;
             classification: components["schemas"]["Classification"];
             device: components["schemas"]["DeviceBlock"];
             geofence: components["schemas"]["GeofenceBlock"];
@@ -4697,6 +4894,8 @@ export interface components {
             stage: components["schemas"]["VisitStage"];
             /** Visitor Id */
             visitor_id: string | null;
+            /** Vpn Person */
+            vpn_person: boolean;
         };
         /** VisitorView */
         VisitorView: {
@@ -4881,7 +5080,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["EnrollmentTokenRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             201: {
@@ -4912,6 +5115,7 @@ export interface operations {
                 stage?: components["schemas"]["VisitStage"][] | null;
                 classification?: components["schemas"]["Classification"][] | null;
                 include_automated?: boolean;
+                audience?: components["schemas"]["Audience"] | null;
                 country_code?: string | null;
                 admin1?: string | null;
                 city?: string | null;
@@ -4969,6 +5173,7 @@ export interface operations {
                 stage?: components["schemas"]["VisitStage"][] | null;
                 classification?: components["schemas"]["Classification"][] | null;
                 include_automated?: boolean;
+                audience?: components["schemas"]["Audience"] | null;
                 country_code?: string | null;
                 admin1?: string | null;
                 city?: string | null;
@@ -5024,6 +5229,7 @@ export interface operations {
                 stage?: components["schemas"]["VisitStage"][] | null;
                 classification?: components["schemas"]["Classification"][] | null;
                 include_automated?: boolean;
+                audience?: components["schemas"]["Audience"] | null;
                 country_code?: string | null;
                 admin1?: string | null;
                 city?: string | null;
@@ -5079,6 +5285,7 @@ export interface operations {
                 stage?: components["schemas"]["VisitStage"][] | null;
                 classification?: components["schemas"]["Classification"][] | null;
                 include_automated?: boolean;
+                audience?: components["schemas"]["Audience"] | null;
                 country_code?: string | null;
                 admin1?: string | null;
                 city?: string | null;
@@ -5135,6 +5342,7 @@ export interface operations {
                 stage?: components["schemas"]["VisitStage"][] | null;
                 classification?: components["schemas"]["Classification"][] | null;
                 include_automated?: boolean;
+                audience?: components["schemas"]["Audience"] | null;
                 country_code?: string | null;
                 admin1?: string | null;
                 city?: string | null;
@@ -5190,6 +5398,7 @@ export interface operations {
                 stage?: components["schemas"]["VisitStage"][] | null;
                 classification?: components["schemas"]["Classification"][] | null;
                 include_automated?: boolean;
+                audience?: components["schemas"]["Audience"] | null;
                 country_code?: string | null;
                 admin1?: string | null;
                 city?: string | null;
@@ -5245,6 +5454,7 @@ export interface operations {
                 stage?: components["schemas"]["VisitStage"][] | null;
                 classification?: components["schemas"]["Classification"][] | null;
                 include_automated?: boolean;
+                audience?: components["schemas"]["Audience"] | null;
                 country_code?: string | null;
                 admin1?: string | null;
                 city?: string | null;
@@ -5301,6 +5511,7 @@ export interface operations {
                 stage?: components["schemas"]["VisitStage"][] | null;
                 classification?: components["schemas"]["Classification"][] | null;
                 include_automated?: boolean;
+                audience?: components["schemas"]["Audience"] | null;
                 country_code?: string | null;
                 admin1?: string | null;
                 city?: string | null;
@@ -5357,6 +5568,7 @@ export interface operations {
                 stage?: components["schemas"]["VisitStage"][] | null;
                 classification?: components["schemas"]["Classification"][] | null;
                 include_automated?: boolean;
+                audience?: components["schemas"]["Audience"] | null;
                 country_code?: string | null;
                 admin1?: string | null;
                 city?: string | null;
@@ -5412,6 +5624,7 @@ export interface operations {
                 stage?: components["schemas"]["VisitStage"][] | null;
                 classification?: components["schemas"]["Classification"][] | null;
                 include_automated?: boolean;
+                audience?: components["schemas"]["Audience"] | null;
                 country_code?: string | null;
                 admin1?: string | null;
                 city?: string | null;
@@ -5467,6 +5680,7 @@ export interface operations {
                 stage?: components["schemas"]["VisitStage"][] | null;
                 classification?: components["schemas"]["Classification"][] | null;
                 include_automated?: boolean;
+                audience?: components["schemas"]["Audience"] | null;
                 country_code?: string | null;
                 admin1?: string | null;
                 city?: string | null;
@@ -5522,6 +5736,7 @@ export interface operations {
                 stage?: components["schemas"]["VisitStage"][] | null;
                 classification?: components["schemas"]["Classification"][] | null;
                 include_automated?: boolean;
+                audience?: components["schemas"]["Audience"] | null;
                 country_code?: string | null;
                 admin1?: string | null;
                 city?: string | null;
@@ -5580,6 +5795,7 @@ export interface operations {
                 stage?: components["schemas"]["VisitStage"][] | null;
                 classification?: components["schemas"]["Classification"][] | null;
                 include_automated?: boolean;
+                audience?: components["schemas"]["Audience"] | null;
                 country_code?: string | null;
                 admin1?: string | null;
                 city?: string | null;
@@ -5783,6 +5999,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    email_verify_confirm_api_v1_auth_email_verify_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EmailVerifyConfirm"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    email_verify_start_api_v1_auth_email_verify_start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };
@@ -6232,7 +6499,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegenerateCodesRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -6241,6 +6512,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": string[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -7921,6 +8201,7 @@ export interface operations {
                 stage?: components["schemas"]["VisitStage"][] | null;
                 classification?: components["schemas"]["Classification"][] | null;
                 include_automated?: boolean;
+                audience?: components["schemas"]["Audience"] | null;
                 country_code?: string | null;
                 admin1?: string | null;
                 city?: string | null;
@@ -7978,6 +8259,7 @@ export interface operations {
                 stage?: components["schemas"]["VisitStage"][] | null;
                 classification?: components["schemas"]["Classification"][] | null;
                 include_automated?: boolean;
+                audience?: components["schemas"]["Audience"] | null;
                 country_code?: string | null;
                 admin1?: string | null;
                 city?: string | null;
@@ -8135,6 +8417,31 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["LivenessResponse"];
                 };
+            };
+        };
+    };
+    handoff_r_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Token expired, consumed, or from another network */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -43,12 +43,29 @@ FROM caddy:2-alpine AS runtime
 
 COPY --from=build /build/dist /srv
 COPY Caddyfile /etc/caddy/Caddyfile
+# The edge profiles (ADR-0033): `direct` adds no host, `cloudflare` adds the link and
+# dashboard hosts. The Origin CA certificate is never in the image: it is mounted at
+# /etc/caddy/origin/ by docker-compose.yml from secrets/cf-origin/.
+COPY caddy/edge/ /etc/caddy/edge/
 
 # 80 and 443 for HTTP/1.1 and HTTP/2; 443/udp for HTTP/3.
 EXPOSE 80 443 443/udp
 
-# Fail the container start on a malformed Caddyfile rather than serving a
-# half-configured edge.
-RUN caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+# Fail the image build on a malformed Caddyfile rather than serving a half-configured
+# edge. The default profile is validated in full; the Cloudflare profile is adapted
+# (parsed and translated, which catches every syntax and directive error) because the
+# certificate it names exists only on the host that mounts it. `tl deploy` validates it
+# in full there, with the real files, before replacing the running Caddy.
+#
+# Validating provisions the `localhost` site's TLS, which generates Caddy's internal CA --
+# root and intermediate PRIVATE keys -- under XDG_DATA_HOME. Left at /data, they were baked
+# into the image, which is public on Docker Hub (ERRORS E102). A scratch directory, removed
+# in the same layer, keeps /data and /config empty; `tl release` checks they are.
+RUN export XDG_DATA_HOME=/tmp/caddy-validate XDG_CONFIG_HOME=/tmp/caddy-validate \
+ && caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile \
+ && TRACELET_EDGE_PROFILE=cloudflare TRACELET_LINK_HOST=go.example.com \
+    TRACELET_DASHBOARD_HOST=tracelet.example.com \
+    caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile > /dev/null \
+ && rm -rf /tmp/caddy-validate
 
 CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

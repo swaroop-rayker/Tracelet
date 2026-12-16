@@ -23,7 +23,11 @@ silently kill the request; that is the root cause of B6, not bot detection. A CI
 asserts this (F2.AC11, F14.AC11).
 
 This is why the capture route is `/r/{slug}`, enrichment is `/api/v1/s/{nonce}`, and the
-honeypot is `/api/v1/hp/{token}`.
+honeypot is `/api/v1/hp/{token}`. **Since ADR-0034** the page reports to `POST /r`, a script-less
+browser loads `GET /r?id=<token>&js=0`, and the honeypot is `/r/h/{token}`: everything public lives
+under `/r`, so the link host (ADR-0033) needs no other route. The older paths stay for pages served
+before the change. No JSON key the page sends contains a blocked word either (`collectMs` became
+`prepMs`).
 
 ---
 
@@ -67,7 +71,7 @@ the answer is the same 404 as an unknown slug. It is not a fallback: a bad slug 
 
 | Status | Meaning |
 |---|---|
-| `200 text/html` | Capture page: notice, privacy link, `Continue now` with the real destination href, `<noscript>` meta-refresh, hidden honeypot, inline nonce-scoped enrichment script |
+| `200 text/html` | Capture page: without a location request a blank page with one small `privacy` link (SPEC §11 row 49); with one, the consent text and `Continue without sharing` with the real destination href; `<noscript>` meta-refresh, hidden honeypot, inline nonce-scoped enrichment script |
 | `302` | **Rate-limited only.** Redirects straight to the destination with no capture, recorded as `stage='rate_limited'`. The human is never punished for abuse control (F11.AC3) |
 | `404 text/html` | Unknown, inactive, or archived slug. Leaks nothing about which links exist (F2.AC14) |
 | `503 text/html` | The visit could not be recorded. **If the destination is known, the page still redirects** immediately (F15.AC6). It is known if the link was served by this worker before -- a small in-process cache of live links, consulted only when the database cannot answer |
@@ -75,6 +79,14 @@ the answer is the same 404 as an unknown slug. It is not a fallback: a bad slug 
 
 The response embeds the enrichment nonce: a single-use HMAC over `visit_id`, the IP
 prefix, and an expiry, with a 60 s TTL (F2.AC6).
+
+**Since ADR-0034:** `Accept-CH: Sec-CH-UA, Sec-CH-UA-Mobile, Sec-CH-UA-Platform,
+Sec-CH-UA-Model` (never `Critical-CH`, which would repeat the navigation); the CSP adds
+`img-src 'self'` for the no-script marker; the page's config carries `token` (was `nonce`) and
+`waitMs: 400`. Every visit stores `server_hints` and, once finalised, a `capture_mode` (below).
+
+**Behind Cloudflare (ADR-0033):** on the link host only `/r`, `/r/`, `/r/*` and `/privacy` exist;
+anything else is a plain `404` from Caddy and, should routing ever be wrong, from the application.
 
 **As shipped in M2.** Every response carries its own CSP nonce authorising only the
 inline blocks this server rendered, and `Cache-Control: no-store` -- a cached interstitial
@@ -148,7 +160,26 @@ claim** — it is cross-checked against server-observed signals, never trusted
 * The page sends the enrichment ~150 ms before its redirect, with whatever geolocation
   answer exists by then.
 
-### `GET /api/v1/hp/{token}`
+### `POST /r` -- the page's report (ADR-0034)
+
+The same payload as `POST /api/v1/s/{nonce}` below, plus `"token"` -- the page's token -- in the
+JSON body. Same answers (`204`, `410`, `413`, `422`, `429`), same single use, same 16 KB cap.
+The page sends it with `fetch(..., {keepalive: true})` (`navigator.sendBeacon` with the same
+JSON only if `fetch` throws or rejects) and waits for the answer at most 400 ms before it
+leaves; the hard timer at `interstitial_ms` is unchanged. Client Hints the capture response
+asked for (`Sec-CH-UA-Model` above all) arrive on this request and are merged into
+`server_hints.ch_followup`. A successful report sets `capture_mode='client_js'`.
+
+### `GET /r?id={token}&js=0` -- the no-script marker (ADR-0034)
+
+Loaded only by a browser that runs no script (`<noscript><img>` on the capture page). **Always
+`200 image/gif`, a 1x1 transparent GIF, `no-store`**, whatever happened. With a genuine token
+(MAC and prefix, expiry ignored) for a visit still awaiting its report, the visit is finalised
+at once as `server_only` with `capture_mode='js_blocked'` and a `client.script_blocked` signal.
+Never a capture: `GET /r` captures through the default link unless **both** `id` and `js` are
+present. Limited like the honeypot.
+
+### `GET /r/h/{token}` · `GET /api/v1/hp/{token}`
 
 Stealth honeypot (F5.AC6). Always returns `204` regardless of outcome, so a probe learns
 nothing. Records the hit and marks the visit as automation. Deliberately not named in a
@@ -166,15 +197,18 @@ source **including any enabled external service**, retention periods, and the re
 CC-BY attributions for DB-IP Lite and GeoNames.
 
 Retention periods and the external-service statement are rendered from live
-configuration, so the notice cannot drift from what the system does. It also carries the
+configuration, so the notice cannot drift from what the system does. **Since ERRORS E105**
+the periods are the `retention_policy` row the dashboard edits and the purges obey, not the
+environment's first-boot seed. It also carries the
 GeoLite2, IP2Location LITE and IPinfo attributions. The inference sources are the full M3
 set, named from M2 so the notice is already complete when M3 enables them -- **re-verify
 against the enabled sources at M3 and before the M9 deploy.**
 
 ### `GET /healthz` · `GET /readyz`
 
-No auth, no detail. `/healthz` is liveness. `/readyz` returns `503` when the database is
-unreachable or migrations are pending (F15.AC5).
+No auth. `/healthz` is liveness, with no detail. `/readyz` returns `503` when the database is
+unreachable or migrations are pending (F15.AC5); each check says ok or what is wrong, and
+names no version (PostGIS is `installed`, ERRORS E105).
 
 ---
 
@@ -191,16 +225,30 @@ generated TypeScript client are regenerated from it and checked for drift by CI 
 | `POST` | `/api/v1/auth/logout` | any | `204`, revokes the current session |
 | `GET` | `/api/v1/auth/me` | any | Current admin, role, TOTP state, `recovery_codes_remaining`, `csrf_token`, theme, timezone, and (M5) `reporting_tz`, the zone analytics buckets are cut in |
 | `PATCH` | `/api/v1/auth/me/preferences` | any | `{theme?, timezone?, health_refresh_seconds?}` → the `/me` body. Theme `semi_dark` (default), `light` or `dark`; timezone an IANA name. **Added in M5** (F9.AC16). `health_refresh_seconds` `5`, `15` (default), `30` or `60`: how often System Health polls for this admin, also on `/me` (F10.AC1, **added in M7**). Display only, so not audited |
-| `POST` | `/api/v1/auth/reset/request` | — | `{email}` → **always `202`**. Telegram-delivered link |
+| `POST` | `/api/v1/auth/reset/request` | — | `{email}` → **always `202`**. The link goes to the account's chosen channel, Telegram or a verified email address, else the other verified one, **after** the response is sent (ADR-0035, ERRORS E93). Audited as `admin.password_reset_requested` `{channel, delivery: "queued"}` and then `admin.password_reset_delivered` `{channel, delivered}`. Only the newest link is live: a request retires the earlier ones, and a completed reset retires the rest (ERRORS E98) |
 | `POST` | `/api/v1/auth/reset/confirm` | — | `{token, new_password}` → `204`, revokes every session |
-| `POST` | `/api/v1/auth/password` | any | `{current_password, new_password}` → `204`, revokes every **other** session |
-| `POST` | `/api/v1/auth/enroll` | — | `{token, password}` → `200 {secret, otpauth_uri, recovery_codes[], hint, confirm_token}` — **returned exactly once** |
+| `POST` | `/api/v1/auth/password` | any | `{current_password, new_password}` → `204`, revokes every **other** session. A wrong current password is `422` on `current_password` (`INCORRECT`), counts toward the lockout and is audited (ERRORS E103) |
+| `POST` | `/api/v1/auth/enroll` | — | `{token, password, email_token?}` → `200 {secret, otpauth_uri, recovery_codes[], hint, confirm_token}` — **returned exactly once**. `email_token` is the `ev` of an emailed invitation; a genuine one verifies the address (ADR-0035) |
 | `POST` | `/api/v1/auth/totp/confirm` | — | `{confirm_token, code}` → `204` + `Set-Cookie`. Activates the account **and signs in** |
-| `POST` | `/api/v1/auth/totp/regenerate-codes` | any | `200 [10 codes]`, invalidates the old set |
+| `POST` | `/api/v1/auth/totp/regenerate-codes` | any | `{current_password, code}` → `200 [10 codes]`, invalidates the old set. **Both factors again** (ERRORS E100): a wrong pair is `403 STEP_UP_FAILED`, naming neither, and counts toward the lockout; reaching it also revokes this session. `423` while locked |
 | `GET` | `/api/v1/auth/sessions` | any | Own active sessions |
 | `DELETE` | `/api/v1/auth/sessions/{id}` | any | Revoke one of your own. Another admin's is `404`, not `403` |
 | `POST` | `/api/v1/auth/telegram/verify/start` | any | `{chat_id}` → `202`, sends a code to that chat |
 | `POST` | `/api/v1/auth/telegram/verify/confirm` | any | `{code}` → `204`, trusts the chat for recovery |
+| `POST` | `/api/v1/auth/email/verify/start` | any | `202`: emails a single-use 24-hour link to your address. `503 DEPENDENCY_UNAVAILABLE` when email is not configured or the provider is unreachable; `422 UNDELIVERABLE` (field `email`) when the provider refuses the message. 3/hr per admin (ADR-0035) |
+| `POST` | `/api/v1/auth/email/verify/confirm` | — | `{token}` → `204`; `404` for an unknown, used or expired token, or one whose address is no longer the account's. 10 per 15 min per network |
+
+**`/me` since ADR-0035/0033** also carries `email_verified`, `email_bounced`,
+`email_bounce_reason`, `recovery_channel` (`telegram` or `email`), `signin_alerts`,
+`email_available`, `telegram_available` and `link_base_url`. **`PATCH /me/preferences`** also
+takes `recovery_channel` (only a verified channel: else `422 CHANNEL_NOT_VERIFIED`) and
+`signin_alerts` (only with a verified channel: else `422 NO_VERIFIED_CHANNEL`); either change is
+audited as `admin.account_channel_changed` with old and new values. **Sign-in alerts**, when
+on, follow every successful `/mfa` and `/recovery-code` after the response.
+
+**Password rules since ADR-0036** add `TOO_PREDICTABLE`, `TOO_WEAK` and `BREACHED` to the
+field codes on `new_password`, and `TOO_COMMON` now also covers a password built around a
+common word.
 
 ### 4.1 Four things that differ from the Gate-3 design
 
@@ -236,7 +284,9 @@ runs low without a second round trip.
 Login, reset-request and recovery-code responses are **identical in body and
 indistinguishable in timing** for existing and non-existing accounts, including a dummy
 Argon2 verification on an unknown identifier — measured at 1.01x by hand, and asserted
-within 3x by an integration test. `/auth/reset/request` returns `202` whether or not the
+within 3x by an integration test. **Since ERRORS E96** a recovery-code attempt is always ten
+verifications — one per unused code, padded with dummies, never stopping at a match — for a
+real account and an unknown address alike, with its own timing test. `/auth/reset/request` returns `202` whether or not the
 account exists, whether or not it has a verified chat, and whether or not delivery
 succeeded; the truth goes to the audit log. That is enumeration resistance, not a bug, and a
 client must not add a friendlier per-status message that undoes it.
@@ -267,13 +317,18 @@ re-authentication will start collecting 403s.
 ### 4.4 Rate limits
 
 `login` 5 per 15 min per identifier (burst 5) and 20/hr per prefix (burst 10); `mfa` 10 per
-15 min per prefix; `reset/request` 3/hr per identifier; `recovery-code` 5/hr per identifier
-— deliberately the tightest, because each attempt costs ten Argon2 verifications at 32 MiB
-and is therefore a memory-amplification vector as well as a credential one (F8.AC9,
-ADR-0010).
+15 min per prefix; `reset/request` 3/hr per identifier; `recovery-code` 10/hr per prefix
+(burst 5, checked first, since E96) and 5/hr per identifier — deliberately the tightest,
+because each attempt costs ten Argon2 verifications at 32 MiB and is therefore a
+memory-amplification vector as well as a credential one (F8.AC9, ADR-0010). Every Argon2
+verification runs in one worker thread, never on the event loop (E96).
 
-Separately, **eight consecutive failed passwords lock the account for 30 minutes** and
-answer `423 ACCOUNT_LOCKED` with a retry hint. The limiter throttles a network; the lockout
+Separately, **eight consecutive failures lock the account for 30 minutes** and answer
+`423 ACCOUNT_LOCKED` with a retry hint. A failure is a wrong password **or, since ERRORS
+E97, a wrong authenticator code**; only a completed sign-in (both factors, or a recovery
+code) clears the count — a correct password alone does not — except that a lockout that has
+run out starts a fresh count. Reaching the lockout at `/mfa` spends the challenge, and `/mfa`
+answers `423` while the account is locked. The limiter throttles a network; the lockout
 protects one identity from a distributed attempt that stays under the per-prefix limit.
 
 **A 429 announces itself, and that is deliberate** (F8.AC9 as amended 2026-09-28, SPEC
@@ -292,15 +347,22 @@ test compares the two responses field by field.
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/api/v1/admins` | List, with `last_login_at` derived from the audit log |
-| `POST` | `/api/v1/admins` | `{email, display_name, role}` → `201 {admin, enrollment_url, enrollment_expires_at}`. Creates `pending_enrollment`. **No password is ever set here** (F8.AC15) |
+| `POST` | `/api/v1/admins` | `{email, display_name, role, send_email?, confirm_domain?}` → `201 {admin, enrollment_url, enrollment_expires_at, email_domain, email_sent, email_error}`. Creates `pending_enrollment`. **No password is ever set here** (F8.AC15). The address is checked first (ADR-0035): `422` with `INVALID_EMAIL`, `DISPOSABLE_DOMAIN`, `LIKELY_TYPO` (overridden by `confirm_domain`), `DOMAIN_NOT_FOUND`, `DOMAIN_REFUSES_MAIL` or `NO_MAIL_SERVER`; `email_domain` is `verified`, `unverified` (DNS could not answer) or `skipped`. With `send_email`, the invitation is also emailed (10/hr per owner) |
 | `GET` | `/api/v1/admins/{id}` | One admin |
 | `PATCH` | `/api/v1/admins/{id}` | `{display_name?, role?, status?}`. Refuses anything that would remove the last active owner → `409 LAST_OWNER` |
 | `DELETE` | `/api/v1/admins/{id}` | `204`. Your own account → `422`; see below |
-| `POST` | `/api/v1/admins/{id}/enrollment-token` | `201 {url, expires_at}`, single-use, 24 hours |
+| `POST` | `/api/v1/admins/{id}/enrollment-token` | Optional `{send_email}` → `201 {url, expires_at, email_sent, email_error}`, single-use, 24 hours. **Only while the admin is `pending_enrollment`**, else `409 ADMIN_NOT_PENDING`; the new link retires any earlier one (ERRORS E98) |
+
+Every admin in `GET /api/v1/admins` also carries `email_verified`, `email_bounced`,
+`email_bounce_reason` and `recovery_channel` (ADR-0035).
 
 There is deliberately **no way to set another admin's password.** An owner invites, and the
 invitee sets their own through a one-time link, so no default password exists anywhere in
-the system and an owner cannot impersonate a colleague with a password they know.
+the system and an owner cannot impersonate a colleague with a password they know. **Since
+ERRORS E98 that holds server-side too:** a setup link is issued only for a pending admin, and
+`/auth/enroll` refuses (as a dead link, `404`, audited `admin.enrollment_refused`) a link for
+a disabled admin, or one an owner issued for an active admin. Only the host's
+`tracelet admin reset-totp` (F8.AC8, E17) may re-enrol an active account.
 
 ### 5.1 `409 LAST_OWNER`, and why DELETE answers `422` instead
 
@@ -422,6 +484,12 @@ keyset-paginated over `(occurred_at, id)` so a page never repeats or skips a row
 `include_automated=false` excludes `crawler`, `bot`, `spam`, `spoofed` and `datacenter`.
 An explicit `classification` filter overrides it.
 
+**`audience` (ADR-0037)** -- `people` or `automated`, the Visits page's two sections; it replaces
+`include_automated`, and an explicit `classification` still narrows it. `people`: every
+classification but the automated ones, plus a `datacenter` visit with a `fingerprint_id` that was
+classified `human` on another visit and scores within the human ceilings (bot and spoof <= 25):
+`vpn_person: true`. `automated`: the rest. Raw-only, like every field no rollup is keyed on.
+
 Filters, all optional and composable (F9.AC13):
 
 `from`, `to`, `link_id`, `classification` (repeatable), `country_code`, `admin1`,
@@ -485,9 +553,22 @@ chart and the table under it cannot disagree about what a filter means. Specific
   },
   "geofence": { "state": "outside", "matched": [] },
   "visitor_id": "9f2c…",
-  "is_returning": false
+  "is_returning": false,
+  "capture_mode": "client_js",
+  "vpn_person": false,
+  "automation": null
 }
 ```
+
+**Since ADR-0034** the `device` block also carries `screen_source`, `dpr`, `dpr_source`,
+`model`, `model_source`, `timezone`, `timezone_source`, `languages` and `languages_source`:
+the client's own value where it reported one (`"client"`), else the request's hint with its
+source (`ua.instagram`, `ua.facebook`, `ua.messenger`, `ua.android`, `ua.model_table`,
+`client-hints`, `accept-language`, `cf-timezone`). `capture_mode` is `client_js`,
+`server_fallback`, `js_blocked` or `null` (pending, rate-limited). **Since ADR-0037**
+`automation` is `{kind, name}` for an automated visit -- `ai_agent`/`crawler` with the agent's
+name, `hosting`/`tor` with the network, or `bot`/`spam`/`spoofed` with the heaviest rule -- else
+`null`. The detail adds `fallback`: the stored `server_hints`, every value with its source.
 
 Note what the example shows: **strict abstained at city with reason
 `registry_artifact`, while advisory still reports Bengaluru.** That is RW-1 and
@@ -563,7 +644,8 @@ visit.
 list filter and `sort`. Rows are read through a server-side cursor 500 at a time and
 written as they arrive, from the export's own database session (the request's session
 has already committed, ARCHITECTURE 5.8). NDJSON lines are the list's summary shape; CSV
-flattens it into 38 columns. The network prefix is the only address-derived column, as
+flattens it into 42 columns (38, plus `screen_source`, `device_model`, `capture_mode` and
+`vpn_person` appended since M9.2). The network prefix is the only address-derived column, as
 in the list. **CSV cells that a spreadsheet would read as a formula** (`=`, `+`, `-`,
 `@`, tab, carriage return) are prefixed with `'`: user agents and ISP names are
 attacker-controlled.
@@ -1239,9 +1321,11 @@ no SQL, no internal hostname (F15.AC3). The detail is written to the log under t
 | `TOTP_NOT_ENROLLED` | 403 | Enrolment incomplete; no dashboard access (F8.AC4) |
 | `FORBIDDEN_ROLE` | 403 | Valid session, insufficient role |
 | `CSRF_INVALID` | 403 | Missing or mismatched token, or bad `Origin` |
+| `STEP_UP_FAILED` | 403 | A sensitive change asked again for the password and an authenticator code, and they were not right; names neither (ERRORS E100). **M9.2** |
 | `ACCOUNT_LOCKED` | 423 | Too many failures; `Retry-After` set |
 | `NOT_FOUND` | 404 | Resource absent or not visible to this caller |
 | `LAST_OWNER` | 409 | Would leave zero active owners (F8.AC13) |
+| `ADMIN_NOT_PENDING` | 409 | A setup link is only for an admin who has not finished setting up (ERRORS E98). **M9.2** |
 | `LINK_HAS_VISITS` | 409 | Delete refused; archive instead (F1.AC10) |
 | `DEFAULT_LINK_REQUIRED` | 409 | Would leave no default link |
 | `NONCE_INVALID` | 410 | Enrichment nonce expired, consumed, or mismatched |
@@ -1284,16 +1368,17 @@ redirects, or a 404. Any internal failure is logged and the redirect still happe
 | `POST /api/v1/auth/login` | 5 per 15 min (burst 5); 20/hr (burst 10) | identifier; IP prefix |
 | `POST /api/v1/auth/mfa` | 10 per 15 min (burst 5) | IP prefix |
 | `POST /api/v1/auth/reset/request` | 3/hr (burst 3) | identifier |
-| `POST /api/v1/auth/recovery-code` | 5/hr (burst 3) | identifier |
+| `POST /api/v1/auth/recovery-code` | 10/hr (burst 5); 5/hr (burst 3) | IP prefix; identifier |
 | `GET /api/v1/visits/{id}/ip` | 10/hr | admin |
-| All other `/api/v1` | 120/min | session |
+| All other `/api/v1` | 120/min (burst 60) | session (built in M9.2, ERRORS E107) |
 | **Outbound** Nominatim | 1/s, cached | global |
 | **Outbound** external geo APIs | per-source budget + breaker | global |
 | **Outbound** Telegram | per-bot budget + backoff | global |
 
-`/auth/mfa` is keyed on the network prefix rather than on an identifier because the
-caller presents an opaque challenge token at that step, not an address — there is
-nothing else to key on, and the challenge is already single-use and short-lived.
+`/auth/mfa` is keyed on the network prefix because the caller presents an opaque challenge
+token at that step, not an address. The account behind the challenge is protected by the
+lockout instead: since ERRORS E97 every wrong code counts toward it. (The earlier reasoning,
+that the challenge is single-use, held only for a correct code.)
 
 Both directions are covered, which is the brief requirement for upstream and downstream
 limiting (F11.AC7). State lives in PostgreSQL so both Uvicorn workers share one

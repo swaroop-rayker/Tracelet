@@ -231,7 +231,9 @@ LOGIN_PER_IDENTIFIER = Limit(
     name="login_id", per_period=5, period=dt.timedelta(minutes=15), burst=5
 )
 LOGIN_PER_PREFIX = Limit(name="login_ip", per_period=20, period=dt.timedelta(hours=1), burst=10)
-MFA_PER_IDENTIFIER = Limit(name="mfa_id", per_period=10, period=dt.timedelta(minutes=15), burst=5)
+# Per network. The bucket name stays "mfa_id" so an override saved before E97 still applies;
+# the account itself is protected by the lockout, which counts wrong codes since E97.
+MFA_PER_PREFIX = Limit(name="mfa_id", per_period=10, period=dt.timedelta(minutes=15), burst=5)
 RESET_REQUEST_PER_IDENTIFIER = Limit(
     name="reset_req", per_period=3, period=dt.timedelta(hours=1), burst=3
 )
@@ -239,4 +241,29 @@ RESET_REQUEST_PER_IDENTIFIER = Limit(
 # endpoint is a memory-amplification vector as much as a credential one.
 RECOVERY_PER_IDENTIFIER = Limit(
     name="recovery", per_period=5, period=dt.timedelta(hours=1), burst=3
+)
+# And per network (ERRORS E96): keyed only on the address typed, a stream of made-up
+# addresses was unlimited, and every attempt costs ten Argon2 verifications.
+RECOVERY_PER_PREFIX = Limit(
+    name="recovery_ip", per_period=10, period=dt.timedelta(hours=1), burst=5
+)
+
+# ADR-0035. Sending a verification email spends the provider's daily allowance (300 on
+# Brevo's free tier) and lands in someone's inbox: a few an hour per admin is plenty.
+# Confirming spends nothing but is unauthenticated, so it is keyed by network.
+EMAIL_VERIFY_PER_ADMIN = Limit(
+    name="email_verify", per_period=3, period=dt.timedelta(hours=1), burst=3
+)
+EMAIL_CONFIRM_PER_PREFIX = Limit(
+    name="email_confirm", per_period=10, period=dt.timedelta(minutes=15), burst=10
+)
+# F11.AC6 (ERRORS E107): every authenticated /api/v1 request, per session. Sized so a
+# dashboard page's burst of parallel reads never trips it, and a runaway client -- or one
+# riding a session -- cannot queue the single vCPU with raw analytics queries.
+API_PER_SESSION = Limit(
+    name="api_session", per_period=120, period=dt.timedelta(minutes=1), burst=60
+)
+# An owner inviting by email: generous for a team, tight for a script.
+INVITE_EMAIL_PER_ADMIN = Limit(
+    name="invite_email", per_period=10, period=dt.timedelta(hours=1), burst=5
 )

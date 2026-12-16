@@ -89,6 +89,7 @@ funnel), and shedding the dashboard (the owner needs it most then).
 | `GET /r/{slug}` | 30/min, 300/hr, burst 10 | IP prefix |
 | `POST /api/v1/s/{nonce}` | Once per nonce, ever | nonce |
 | `POST /auth/login`, `/auth/mfa` | 5 per 15 min; 20/hr | identifier; IP prefix |
+| `POST /auth/recovery-code` | 10/hr; 5/hr | IP prefix; identifier (prefix added 2026-12-16, ERRORS E96) |
 | `POST /auth/reset/request` | 3/hr | identifier |
 | `GET /visits/{id}/ip` | 10/hr | admin |
 | All other `/api/v1` | 120/min | session |
@@ -105,6 +106,12 @@ Outbound limiting is the half that gets forgotten. It is what stops a traffic sp
 into a third-party ban, which would then degrade inference for every subsequent visitor.
 
 All limits are editable without redeployment, and every change is audit-logged (F11.AC9).
+
+> **Amended 2026-12-16 (ERRORS E96, E97; SPEC §11 row 50).** `/auth/mfa` is keyed per
+> network in practice (the table's identifier column applies to `/login`); wrong codes now
+> count toward the account lockout, which is what protects the account. `/auth/recovery-code`
+> gained the per-network row above. The per-session row for other `/api/v1` routes (F11.AC6)
+> is built since ERRORS E107: 120 a minute, burst 60, checked after authentication.
 
 ## Alternatives considered
 

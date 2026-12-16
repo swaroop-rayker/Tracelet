@@ -12,6 +12,7 @@ and the TOTP verification are all the real implementations (ES3, F14.AC7).
 
 from __future__ import annotations
 
+import datetime as dt
 import time
 import uuid
 
@@ -575,13 +576,22 @@ async def test_disabling_an_account_takes_effect_on_the_next_request(
 async def test_changing_a_password_requires_the_current_one(
     owner: SignedIn, db_client: AsyncClient
 ) -> None:
+    """ERRORS E103. A wrong current password is a field error, counts toward the lockout and
+    is audited: a ridden session must not guess the password unlimited and unrecorded."""
     response = await db_client.post(
         f"{AUTH}/password",
         json={"current_password": "not-the-password", "new_password": ANOTHER_PASSWORD},
         headers=owner.headers(),
     )
 
-    assert response.status_code == 401
+    assert response.status_code == 422
+    assert {(e["field"], e["code"]) for e in response.json()["errors"]} == {
+        ("current_password", "INCORRECT")
+    }
+    assert (await helpers.reload_admin(owner.id)).failed_login_count == 1
+    audited = await helpers.audit_details(owner.id, "admin.step_up_failed")
+    assert audited[-1]["purpose"] == "change_password"
+    assert (await db_client.get(f"{AUTH}/me")).status_code == 200, "the session is not ended"
 
 
 async def test_a_new_password_must_meet_the_policy(owner: SignedIn, db_client: AsyncClient) -> None:
@@ -726,10 +736,17 @@ async def test_a_code_typed_in_lower_case_with_spaces_is_accepted(
 
 
 async def test_regenerating_codes_invalidates_the_old_set(
-    owner: SignedIn, db_client: AsyncClient, new_client: ClientFactory
+    owner: SignedIn, db_client: AsyncClient, new_client: ClientFactory, totp_clock: TotpClock
 ) -> None:
     """Otherwise a leaked old code stays valid after the admin "rotated" them."""
-    regenerated = await db_client.post(f"{AUTH}/totp/regenerate-codes", headers=owner.headers())
+    regenerated = await db_client.post(
+        f"{AUTH}/totp/regenerate-codes",
+        json={
+            "current_password": owner.password,
+            "code": await totp_clock.code(owner.secret, owner.id),
+        },
+        headers=owner.headers(),
+    )
 
     assert regenerated.status_code == 200
     fresh = regenerated.json()
@@ -746,6 +763,79 @@ async def test_regenerating_codes_invalidates_the_old_set(
     assert (
         await another.post(f"{AUTH}/recovery-code", json={"email": owner.email, "code": fresh[0]})
     ).status_code == 204
+
+
+async def test_regenerating_codes_needs_the_password_and_an_authenticator_code(
+    owner: SignedIn, db_client: AsyncClient, new_client: ClientFactory, totp_clock: TotpClock
+) -> None:
+    """ERRORS E100. A session alone minted ten codes that each sign in without password or
+    authenticator, surviving a password change. Now both factors are asked for again, and a
+    wrong pair names neither."""
+    url = f"{AUTH}/totp/regenerate-codes"
+    bare = await db_client.post(url, headers=owner.headers())
+    assert bare.status_code == 422
+
+    for password, code in (
+        ("wrong-password-entirely", await totp_clock.code(owner.secret, owner.id)),
+        (owner.password, helpers.wrong_code(owner.secret)),
+    ):
+        refused = await db_client.post(
+            url, json={"current_password": password, "code": code}, headers=owner.headers()
+        )
+        assert refused.status_code == 403
+        assert refused.json()["code"] == "STEP_UP_FAILED"
+        await helpers.clear_rate_limits()
+
+    assert (await helpers.reload_admin(owner.id)).failed_login_count == 2
+    assert len(await helpers.audit_details(owner.id, "admin.step_up_failed")) == 2
+    # Nothing was minted: the old set still signs in.
+    still = await (await new_client()).post(
+        f"{AUTH}/recovery-code", json={"email": owner.email, "code": owner.recovery_codes[0]}
+    )
+    assert still.status_code == 204
+
+
+async def test_step_up_failures_lock_the_account_and_end_the_session(
+    owner: SignedIn, db_client: AsyncClient
+) -> None:
+    """ERRORS E100. Whoever is guessing from a session is put out with the lockout."""
+    for _ in range(MAX_FAILED_LOGINS):
+        refused = await db_client.post(
+            f"{AUTH}/totp/regenerate-codes",
+            json={"current_password": "wrong-password-entirely", "code": "000000"},
+            headers=owner.headers(),
+        )
+        assert refused.status_code == 403
+
+    assert (await helpers.reload_admin(owner.id)).locked_until is not None
+    assert (await db_client.get(f"{AUTH}/me")).status_code == 401
+
+
+async def test_dashboard_requests_are_limited_per_session(
+    owner: SignedIn, db_client: AsyncClient, new_client: ClientFactory, totp_clock: TotpClock
+) -> None:
+    """F11.AC6, ERRORS E107. One runaway session is throttled; another session is not."""
+    statuses: list[int] = []
+    for _ in range(80):
+        response = await db_client.get(f"{AUTH}/me")
+        statuses.append(response.status_code)
+        if response.status_code == 429:
+            assert response.json()["code"] == "RATE_LIMITED"
+            assert int(response.headers["retry-after"]) > 0
+            break
+    assert statuses[0] == 200
+    assert statuses[-1] == 429, f"no per-session limit: {len(statuses)} requests"
+
+    other = await new_client()
+    await helpers.sign_in(
+        other,
+        email=owner.email,
+        password=owner.password,
+        secret=owner.secret,
+        admin_id=owner.id,
+        clock=totp_clock,
+    )
+    assert (await other.get(f"{AUTH}/me")).status_code == 200, "a session of its own"
 
 
 # ---------------------------------------------------------------------------
@@ -956,8 +1046,12 @@ async def test_a_verified_chat_makes_the_reset_link_deliverable(
     assert "https://localhost/reset?token=" in body
     assert "authenticator" in body, "the message must say the second factor is still needed"
 
-    details = await helpers.audit_details(owner.id, "admin.password_reset_requested")
-    assert details[-1]["delivered"] is True
+    # ADR-0035 (ERRORS E93): the request is answered first and delivered after, so the
+    # request row says where it is going and a second row says whether it arrived.
+    requested = await helpers.audit_details(owner.id, "admin.password_reset_requested")
+    assert requested[-1] == {"channel": "telegram", "delivery": "queued"}
+    delivered = await helpers.audit_details(owner.id, "admin.password_reset_delivered")
+    assert delivered[-1] == {"channel": "telegram", "delivered": True}
     assert await helpers.live_reset_token_count(owner.id) == 1
 
 
@@ -1013,6 +1107,52 @@ async def test_login_timing_does_not_reveal_whether_an_account_exists(
 
     ratio = max(known, unknown) / min(known, unknown)
     assert ratio < 3.0, f"timing differed by {ratio:.2f}x; account-enumeration oracle"
+
+
+async def test_recovery_code_timing_does_not_reveal_whether_an_account_exists(
+    owner: SignedIn, new_client: ClientFactory
+) -> None:
+    """ERRORS E96. A wrong code on a real account cost ten Argon2 verifications, an unknown
+    address one: a tenfold difference, readable with one request per guessed address."""
+
+    async def attempt(email: str) -> float:
+        client = await new_client()
+        started = time.perf_counter()
+        response = await client.post(
+            f"{AUTH}/recovery-code", json={"email": email, "code": "ZZZZZ-ZZZZZ"}
+        )
+        elapsed = time.perf_counter() - started
+        assert response.status_code == 401
+        await helpers.clear_rate_limits()
+        return elapsed
+
+    known = min([await attempt(owner.email) for _ in range(3)])
+    unknown = min([await attempt(helpers.new_email("absent")) for _ in range(3)])
+
+    ratio = max(known, unknown) / min(known, unknown)
+    assert ratio < 3.0, f"timing differed by {ratio:.2f}x; account-enumeration oracle"
+
+
+async def test_the_recovery_limiter_is_keyed_per_network_too(
+    new_client: ClientFactory,
+) -> None:
+    """ERRORS E96. Keyed only on the address typed, made-up addresses were unlimited from
+    one network, each costing ten Argon2 verifications on the box."""
+    client = await new_client()
+    statuses: list[int] = []
+    for _ in range(8):
+        response = await client.post(
+            f"{AUTH}/recovery-code",
+            json={"email": helpers.new_email("made-up"), "code": "ZZZZZ-ZZZZZ"},
+        )
+        statuses.append(response.status_code)
+        if response.status_code == 429:
+            assert response.json()["code"] == "RATE_LIMITED"
+            assert int(response.headers["retry-after"]) > 0
+            break
+
+    assert statuses[0] == 401, "the first attempts must reach the auth path"
+    assert statuses[-1] == 429, f"no per-network limit: {statuses}"
 
 
 # ---------------------------------------------------------------------------
@@ -1126,6 +1266,93 @@ async def test_a_successful_login_clears_the_failure_counter(
     assert (await helpers.reload_admin(owner.id)).failed_login_count == 0
 
 
+async def test_wrong_authenticator_codes_count_toward_the_lockout(
+    owner: SignedIn, new_client: ClientFactory, totp_clock: TotpClock
+) -> None:
+    """ERRORS E97. With the password in hand, codes were limited only per network: wrong
+    codes never counted, and every correct password reset the count. Now they lock the
+    account like wrong passwords, and the challenge they were typed into is spent."""
+    client = await new_client()
+    first = await client.post(
+        f"{AUTH}/login", json={"email": owner.email, "password": owner.password}
+    )
+    assert first.status_code == 200, first.text
+    mfa_token = first.json()["mfa_token"]
+
+    for _ in range(MAX_FAILED_LOGINS):
+        wrong = await client.post(
+            f"{AUTH}/mfa", json={"mfa_token": mfa_token, "code": helpers.wrong_code(owner.secret)}
+        )
+        assert wrong.status_code == 401
+        # The per-network limiter would answer 429 first; this test is about the account.
+        await helpers.clear_rate_limits()
+
+    admin = await helpers.reload_admin(owner.id)
+    assert admin.failed_login_count == MAX_FAILED_LOGINS
+    assert admin.locked_until is not None
+    failures = await helpers.audit_details(owner.id, "admin.mfa_failed")
+    assert failures[-1]["failed_count"] == MAX_FAILED_LOGINS
+
+    right = await client.post(
+        f"{AUTH}/mfa",
+        json={"mfa_token": mfa_token, "code": await totp_clock.code(owner.secret, owner.id)},
+    )
+    assert right.status_code == 401, "the challenge is spent once the account locks"
+
+    again = await client.post(
+        f"{AUTH}/login", json={"email": owner.email, "password": owner.password}
+    )
+    assert again.status_code == 423
+    assert again.json()["code"] == "ACCOUNT_LOCKED"
+
+
+async def test_a_correct_password_alone_does_not_clear_the_failure_count(
+    owner: SignedIn, new_client: ClientFactory, totp_clock: TotpClock
+) -> None:
+    """ERRORS E97. The password is half a sign-in; only the whole one clears the count."""
+    client = await new_client()
+    await client.post(
+        f"{AUTH}/login", json={"email": owner.email, "password": "wrong-password-entirely"}
+    )
+    await helpers.clear_rate_limits()
+
+    first = await client.post(
+        f"{AUTH}/login", json={"email": owner.email, "password": owner.password}
+    )
+    assert first.status_code == 200, first.text
+    assert (await helpers.reload_admin(owner.id)).failed_login_count == 1
+
+    done = await client.post(
+        f"{AUTH}/mfa",
+        json={
+            "mfa_token": first.json()["mfa_token"],
+            "code": await totp_clock.code(owner.secret, owner.id),
+        },
+    )
+    assert done.status_code == 204, done.text
+    assert (await helpers.reload_admin(owner.id)).failed_login_count == 0
+
+
+async def test_an_expired_lockout_starts_a_fresh_count(
+    owner: SignedIn, new_client: ClientFactory
+) -> None:
+    """Otherwise the first typo after a lockout ran out would lock the account again."""
+    await helpers.set_failures(
+        owner.id,
+        count=MAX_FAILED_LOGINS,
+        locked_until=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1),
+    )
+    client = await new_client()
+    first = await client.post(
+        f"{AUTH}/login", json={"email": owner.email, "password": owner.password}
+    )
+    assert first.status_code == 200, first.text
+
+    admin = await helpers.reload_admin(owner.id)
+    assert admin.failed_login_count == 0
+    assert admin.locked_until is None
+
+
 # ---------------------------------------------------------------------------
 # Owner-only admin lifecycle
 # ---------------------------------------------------------------------------
@@ -1225,6 +1452,111 @@ async def test_a_fresh_enrollment_link_can_be_reissued(
         totp_clock,
     )
     assert signed_in.id == uuid.UUID(admin_id)
+
+
+async def test_a_fresh_link_is_refused_once_setup_is_complete(
+    owner: SignedIn,
+    db_client: AsyncClient,
+    integration_settings: Settings,
+    new_client: ClientFactory,
+    totp_clock: TotpClock,
+) -> None:
+    """ERRORS E98. The Team page offers a new setup link only while setup is pending; the
+    server did not enforce it, so an owner could reset a colleague and become them."""
+    invited = await helpers.invite(integration_settings, role=AdminRole.ANALYST)
+    analyst = await helpers.enroll(await new_client(), invited, totp_clock)
+
+    refused = await db_client.post(
+        f"{ADMINS}/{analyst.id}/enrollment-token", headers=owner.headers()
+    )
+
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "ADMIN_NOT_PENDING"
+
+
+async def test_reissuing_a_link_retires_the_earlier_one(
+    owner: SignedIn, db_client: AsyncClient
+) -> None:
+    """ERRORS E98. A link sent to the wrong place must die when a new one is issued."""
+    created = await db_client.post(
+        ADMINS,
+        json={"email": helpers.new_email("invited"), "display_name": "Invited"},
+        headers=owner.headers(),
+    )
+    first = helpers.token_from(created.json()["enrollment_url"])
+    admin_id = created.json()["admin"]["id"]
+    reissued = await db_client.post(
+        f"{ADMINS}/{admin_id}/enrollment-token", headers=owner.headers()
+    )
+    assert reissued.status_code == 201
+
+    stale = await db_client.post(
+        f"{AUTH}/enroll", json={"token": first, "password": STRONG_PASSWORD}
+    )
+    assert stale.status_code == 404
+
+
+@pytest.mark.parametrize("disable", [False, True], ids=["active", "disabled"])
+async def test_a_leftover_owner_issued_link_cannot_take_over_or_re_enable_an_account(
+    owner: SignedIn,
+    db_client: AsyncClient,
+    integration_settings: Settings,
+    new_client: ClientFactory,
+    totp_clock: TotpClock,
+    disable: bool,
+) -> None:
+    """ERRORS E98. A second link issued while setup was pending stayed live after setup
+    finished. Completing it replaced the password and authenticator of an active account,
+    and re-activated a disabled one."""
+    invited = await helpers.invite(integration_settings, role=AdminRole.ANALYST)
+    # Live beside the invitation, as two links could be before E98 ...
+    before_setup = await helpers.seed_enrollment_token(invited.id, created_by=owner.id)
+    analyst = await helpers.enroll(await new_client(), invited, totp_clock)
+    if disable:
+        disabled = await db_client.patch(
+            f"{ADMINS}/{analyst.id}",
+            json={"status": AdminStatus.DISABLED.value},
+            headers=owner.headers(),
+        )
+        assert disabled.status_code == 200
+    # ... and one that outlived any retirement: the account itself must refuse it.
+    after_setup = await helpers.seed_enrollment_token(invited.id, created_by=owner.id)
+
+    for token in (before_setup, after_setup):
+        used = await (await new_client()).post(
+            f"{AUTH}/enroll", json={"token": token, "password": ANOTHER_PASSWORD}
+        )
+        assert used.status_code == 404
+    admin = await helpers.reload_admin(analyst.id)
+    assert admin.status is (AdminStatus.DISABLED if disable else AdminStatus.ACTIVE)
+    login = await (await new_client()).post(
+        f"{AUTH}/login", json={"email": analyst.email, "password": ANOTHER_PASSWORD}
+    )
+    assert login.status_code == 401, "the leftover link must not have set a password"
+    assert "admin.enrollment_refused" in await helpers.audit_actions_for_target(analyst.id)
+
+
+async def test_a_new_reset_link_retires_the_earlier_one(
+    owner: SignedIn, db_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ERRORS E98. Only the newest reset link is live."""
+
+    async def capture(**kwargs: object) -> telegram.SendResult:
+        chat_id = kwargs["chat_id"]
+        assert isinstance(chat_id, int)
+        return telegram.SendResult(message_id=1, chat_id=chat_id)
+
+    monkeypatch.setattr(telegram, "send_message", capture)
+    await helpers.seed_chat_verification(owner.id, chat_id=424242, code="135790")
+    await db_client.post(
+        f"{AUTH}/telegram/verify/confirm", json={"code": "135790"}, headers=owner.headers()
+    )
+
+    for _ in range(2):
+        response = await db_client.post(f"{AUTH}/reset/request", json={"email": owner.email})
+        assert response.status_code == 202
+
+    assert await helpers.live_reset_token_count(owner.id) == 1
 
 
 async def test_an_unknown_admin_id_is_a_404(owner: SignedIn, db_client: AsyncClient) -> None:

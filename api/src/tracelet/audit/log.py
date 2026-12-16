@@ -41,6 +41,8 @@ class Action:
     LOGIN_FAILED: Final = "admin.login_failed"
     LOGIN_LOCKED: Final = "admin.login_locked"
     MFA_FAILED: Final = "admin.mfa_failed"
+    # A sensitive change re-asked for both factors and did not get them (ERRORS E100).
+    STEP_UP_FAILED: Final = "admin.step_up_failed"
     LOGOUT: Final = "admin.logout"
     SESSION_REVOKED: Final = "admin.session_revoked"
     SESSION_BINDING_MISMATCH: Final = "admin.session_binding_mismatch"
@@ -48,6 +50,8 @@ class Action:
     # credentials
     PASSWORD_CHANGED: Final = "admin.password_changed"
     PASSWORD_RESET_REQUESTED: Final = "admin.password_reset_requested"
+    # ADR-0035: delivered after the response, so the outcome is its own row.
+    PASSWORD_RESET_DELIVERED: Final = "admin.password_reset_delivered"
     PASSWORD_RESET_COMPLETED: Final = "admin.password_reset_completed"
     PASSWORD_RESET_CLI: Final = "admin.password_reset_cli"
     RECOVERY_CODE_USED: Final = "admin.recovery_code_used"
@@ -63,7 +67,18 @@ class Action:
     ADMIN_STATUS_CHANGED: Final = "admin.status_changed"
     ENROLLMENT_TOKEN_ISSUED: Final = "admin.enrollment_token_issued"
     ENROLLMENT_COMPLETED: Final = "admin.enrollment_completed"
+    # A setup link refused for an account it must not touch (ERRORS E98).
+    ENROLLMENT_REFUSED: Final = "admin.enrollment_refused"
     TELEGRAM_VERIFIED: Final = "admin.telegram_verified"
+
+    # the email channel (ADR-0035)
+    INVITATION_EMAILED: Final = "admin.invitation_emailed"  # with whether it was sent
+    EMAIL_VERIFICATION_SENT: Final = "admin.email_verification_sent"
+    EMAIL_VERIFIED: Final = "admin.email_verified"
+    EMAIL_BOUNCED: Final = "admin.email_bounced"  # system: the provider's report
+    # recovery_channel or signin_alerts changed: old and new
+    ACCOUNT_CHANNEL_CHANGED: Final = "admin.account_channel_changed"
+    SIGNIN_ALERT_SENT: Final = "admin.signin_alert_sent"  # with the channel and outcome
 
     # tracking links (M2, F1) -- every one is an owner action, CLAUDE.md invariant 9
     LINK_CREATED: Final = "link.created"
@@ -110,6 +125,8 @@ class Action:
     BACKUP_DOWNLOADED: Final = "backup.downloaded"  # the only off-VM path, F12.AC11
     RESTORE_CHECK_REQUESTED: Final = "backup.restore_check_requested"
     BACKUP_ADOPTED: Final = "backup.adopted"  # after a bare-metal restore, ADR-0030
+    # Written by db/reset.sql, not by Python: the first row after `tl reset` (ADR-0039).
+    DATA_RESET: Final = "system.data_reset"
     GEO_DB_UPDATE_REQUESTED: Final = "geodb.update_requested"
     GEO_DB_TOGGLED: Final = "geodb.toggled"
 

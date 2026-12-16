@@ -211,6 +211,9 @@ async def run_backup(backup_id: uuid.UUID, settings: Settings | None = None) -> 
                 )
         checksum = await asyncio.to_thread(_sha256, partial)
         size = partial.stat().st_size
+        # A dump holds every hash, ciphertext and visit: readable by the api's user only
+        # (ERRORS E105). pg_dump writes it 0644 under the default umask.
+        partial.chmod(0o600)
         partial.rename(directory / name)
     except (JobFailedError, MaintenanceUnavailable, OSError) as exc:
         partial.unlink(missing_ok=True)
@@ -548,6 +551,7 @@ def _copy_in(source: Path, target: Path) -> tuple[int, str]:
     try:
         shutil.copyfile(source, partial)
         checksum = _sha256(partial)
+        partial.chmod(0o600)  # as a backup the api wrote itself (ERRORS E105)
         partial.rename(target)
     except OSError:
         partial.unlink(missing_ok=True)

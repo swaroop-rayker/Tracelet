@@ -3011,6 +3011,376 @@ fix was checked by timing the first capture after a restart on production.
 
 ---
 
+### E93 — A password-reset request answered more slowly when the account existed
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-15.
+
+**Symptom.** Found reading the code while designing the email channel (ADR-0035), not
+observed in the wild. `POST /auth/reset/request` always answered `202` with the same body,
+but for an account with a verified Telegram chat it called Telegram before answering --
+hundreds of milliseconds more than for an unknown address.
+
+**Root cause.** The delivery sat on the request path. F8.AC10 requires indistinguishable
+*timing*, not only bodies, and only the existing-account branch did network work.
+
+**Fix.** `request_password_reset` only mints the token and returns what to deliver; the
+router schedules `channels.deliver_reset` as a background task that runs after the response
+is sent and audits the outcome as `admin.password_reset_delivered`. The same applies to the
+new email channel and to sign-in alerts.
+
+**Prevention.** The request audit row now says `delivery: queued`, so a reader can see the
+send is not part of the request; integration tests assert both rows.
+
+**Related:** F8.AC10, ADR-0035, E15.
+
+---
+
+### E94 — The CSRF Referer fallback compared origins by prefix
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-15.
+
+**Symptom.** Found while adding the dashboard host to the CSRF origins (ADR-0033). When a
+request carried no `Origin`, `csrf.verify` accepted any `Referer` that *started with* an
+allowed origin, so `https://tracelet.duckdns.org.evil.example/page` passed the origin check.
+
+**Root cause.** `referer.startswith(origin)`: a host name can be extended past its end.
+
+**Impact.** Limited: the double-submit CSRF token is still required, and it cannot be read
+cross-site. But one of the two independent checks (F8.AC11) was weaker than it read.
+
+**Fix.** The Referer is parsed and its `scheme://host[:port]` compared whole against every
+dashboard host.
+
+**Prevention.** `test_a_referer_is_compared_by_origin_not_by_prefix` in
+`tests/unit/test_edge_hosts.py`.
+
+**Related:** F8.AC11, ADR-0033.
+
+
+### E95 — A failed `pip install` produced an api image without the application
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** `tl release` refused `aeb884ba6254`: "trusts the local root
+api/certs/local-tls-inspection.crt, in: /tmp/build-ca.pem". Inspected, the image had no
+`tracelet` package at all (`ModuleNotFoundError`), yet `docker build` had succeeded. Not
+pushed.
+
+**Root cause.** The install step in `api/Dockerfile` was
+`if ...; fi && pip install . && rm -f /tmp/build-ca.pem && for ...; done; true`. The
+trailing `; true` (meant for the `for` loop, whose last `[ -e ] && cat` can be false) made
+the whole step succeed whatever came before it: when `pip install` failed, the bundle was
+never removed and the layer was committed without the application. Every earlier release
+installed cleanly, so it never showed.
+
+Why pip failed: the image sets `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` to the system bundle
+(`ENV`, for the running api), and the step exported only `PIP_CERT` to the bundle with the
+local root. The pip in a refreshed `python:3.13-slim` (26.2) follows the first two over
+`PIP_CERT`, so on a machine that re-signs HTTPS (Norton, E21) every download failed with
+"unable to get local issuer certificate". Reproduced in a bare `python:3.13-slim` with the
+same environment; without the two variables the same pip succeeds.
+
+**Fix.** `PIP_CERT`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` all point at the bundle for
+that one step. `pip install ...; status=$?`, then the bundle is removed unconditionally, then
+`exit $status` on failure; the certifi loop uses `if` rather than `&&`; and the step ends
+with `python -c "import tracelet"`, so an image without the application cannot be built.
+
+**Prevention.** The build fails on a failed install. `tl release`'s check for a local root,
+which caught this, stays: it inspects the image, not the build's exit code.
+
+**Related:** ADR-0026, E21.
+
+---
+
+### E96 — Recovery-code sign-in told real accounts apart, and froze the worker per attempt
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (code review, not seen in the wild). Three
+faults on `POST /api/v1/auth/recovery-code`:
+1. A wrong code on a real account took up to ten Argon2id verifications, an unknown address
+   one: a tenfold difference in response time, readable with one request per guessed address
+   (F8.AC10 promises indistinguishable timing; API §4.2 said it held).
+2. The limiter was keyed only on the address typed, so made-up addresses were unlimited from
+   one network.
+3. Every Argon2id call -- sign-in, password change, reset, enrolment, recovery codes -- ran
+   synchronously on the event loop. With one worker, each froze every capture in flight for a
+   few hundred milliseconds on the e2-micro, and a recovery attempt for seconds. Together with
+   (2), a few requests a second with random addresses kept the loop blocked: captures fell to
+   Caddy's fallback pages (redirected, not recorded) and the dashboard stopped answering.
+
+**Root cause.** (1) `recovery.consume` returned at the first match and checked only the
+account's unused codes, while the unknown-address branch did one dummy verification; the
+timing test covered `/login` only. (2) The per-network limit `/login` has was never added
+here. (3) argon2-cffi was called directly from `async` code; nothing moved it off the loop.
+
+**Fix.** `crypto.hashing.off_loop` runs every Argon2id hash and verification in one dedicated
+thread (argon2-cffi releases the GIL; one thread keeps the transient memory at one 32 MiB
+working set, CLAUDE.md §5). Recovery verification is always exactly `CODE_COUNT` (ten)
+verifications, padded with dummy ones and never stopping at a match, for a real account and
+an unknown address alike, and both write the same audit row. A new limit, `recovery_ip`
+(10/hr, burst 5, per network), runs before the per-account one.
+
+**Prevention.** `test_recovery_code_timing_does_not_reveal_whether_an_account_exists` and
+`test_the_recovery_limiter_is_keyed_per_network_too` (integration);
+`test_verification_is_always_ten_argon2_calls` and
+`test_argon2_runs_in_one_thread_off_the_event_loop` (unit). The first three failed on the old
+code.
+
+**Related:** F8.AC10, F11.AC5, ADR-0010, ARCHITECTURE §6.3, E93, E97.
+
+---
+
+### E97 — Anyone holding the password could guess authenticator codes indefinitely
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit. `POST /api/v1/auth/mfa` was limited per network
+only (10 per 15 minutes). A wrong code neither counted toward the account lockout nor spent
+the challenge, and every correct password reset the failure count before the code was even
+asked for. With the password, a few hundred networks gave even odds of guessing a code within
+hours. System Health labelled the limit "per account".
+
+**Root cause.** The lockout was built for the password step alone, and cleared by it. API §13
+justified the network key with "the challenge is already single-use", which held only for a
+correct code: a wrong one left the challenge open for its five minutes.
+
+**Fix.** A wrong code counts toward the same lockout as a wrong password (8, then 30 minutes),
+incremented in SQL so concurrent guesses all count; reaching it spends the challenge. The
+count is cleared only by a completed sign-in (both factors, or a recovery code), not by the
+password, except that a lockout that has run out starts a fresh count. A code submitted
+while the account is locked is refused as locked. The network limit stays, labelled as one.
+
+**Prevention.** `test_wrong_authenticator_codes_count_toward_the_lockout`,
+`test_a_correct_password_alone_does_not_clear_the_failure_count` (both failed on the old code)
+and `test_an_expired_lockout_starts_a_fresh_count`.
+
+**Related:** F8.AC5, F8.AC9, F11.AC5, ADR-0008, ADR-0010, SPEC §11 row 50, E96.
+
+---
+
+### E98 — A setup link could take over an active colleague or re-enable a disabled one
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (finding M3). `POST /api/v1/admins/{id}/enrollment-token`
+issued a link for any admin, whatever their status. Completing it at `/auth/enroll` replaced
+the account's password, authenticator and recovery codes, and `/auth/totp/confirm` set the
+account `active` and signed in. So an owner could become an active colleague (API §5 promised
+they could not), and a disabled admin holding a second, still-unused link re-enabled their own
+account. Links were also never retired: a re-issued invitation, or a completed one, left every
+earlier link live for its 24 hours, and reset links likewise for their 30 minutes.
+
+**Root cause.** The rule existed only in the dashboard: the Team page offers a new link only
+while setup is pending. Neither the route nor `complete_enrollment` checked the status, because
+the host's `tracelet admin reset-totp` (E17) relies on re-enrolling an active sole owner
+through the same link, and nothing told the two issuers apart.
+
+**Fix.** The route answers `409 ADMIN_NOT_PENDING` unless the admin is `pending_enrollment`.
+`complete_enrollment` refuses, as a dead link and audited `admin.enrollment_refused`, a link
+for a `disabled` admin or an owner-issued one (`created_by` set) for an `active` admin; the
+host's links (`created_by` NULL) still re-enrol an active owner. `confirm_totp` refuses a
+disabled admin. Issuing a setup or reset link spends every earlier unused one for that admin,
+and completing one spends the rest.
+
+**Prevention.** `test_a_fresh_link_is_refused_once_setup_is_complete`,
+`test_reissuing_a_link_retires_the_earlier_one`,
+`test_a_leftover_owner_issued_link_cannot_take_over_or_re_enable_an_account` (active and
+disabled) and `test_a_new_reset_link_retires_the_earlier_one`; all five failed on the old code.
+F8.AC12's rule, again: a state check the UI makes is a server check too.
+
+**Related:** F8.AC12, F8.AC13, F8.AC15, API §5, DATA_MODEL 3.3, 3.4, E17.
+
+---
+
+### E99 — The tools image rebuilt with mypy 1.20, and `tl verify` failed on untouched code
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Minutes after a green `tl verify`, `mypy` failed on `geofence/router.py:498`:
+"Argument 1 to TypeAdapter has incompatible type UnionType[RegionCreate, CircleCreate,
+PolygonCreate]". The file had not changed.
+
+**Root cause.** The gate's last step rebuilt `api-tools`, and with no Python lockfile the dev
+range `mypy>=1.13,<2.0` resolved to mypy 1.20.2, which reads an `Annotated` union alias passed
+as a value as a `UnionType`. Pydantic accepts it at runtime; only the type check changed.
+
+**Fix.** A scoped `type: ignore[arg-type]` with its reason on that line (CLAUDE.md §3 allows it
+with an inline reason). The runtime behaviour is covered by `test_geofences_api` on every
+import.
+
+**Prevention.** Recorded, not prevented: the project pins ranges, not versions (pyproject.toml).
+A lockfile would stop the drift; that is a tooling decision for the owner.
+
+**Related:** ES1, F6.AC9.
+
+---
+
+### E100 — One ridden session could mint ten lasting sign-ins
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (finding M4). `POST /auth/totp/regenerate-codes`
+needed only a session and the CSRF token. Each recovery code signs in without password or
+authenticator (ADR-0008), so anyone riding a session once -- an unlocked browser, a hostile
+extension -- could mint ten, silently invalidating the owner's set. A password change revokes
+sessions but not codes, and a reset neither, so the codes outlived every remedy the owner
+would reach for.
+
+**Root cause.** Regeneration was treated as profile management (F8.AC14) like a theme change,
+although what it creates is a credential stronger than the session that asked for it.
+
+**Fix.** The route takes `{current_password, code}` and calls `service.verify_step_up`: both
+factors are always checked; a wrong pair is `403 STEP_UP_FAILED` naming neither, audited
+`admin.step_up_failed`, and counts toward the lockout (E97); reaching the lockout also revokes
+the session it came from; a locked account gets `423`; an accepted code advances the replay
+mark. The Security page asks for both in its regenerate dialog. SPEC §11 row 51.
+
+**Prevention.** `test_regenerating_codes_needs_the_password_and_an_authenticator_code` and
+`test_step_up_failures_lock_the_account_and_end_the_session` (both failed on the old code). A
+change that creates a credential is a step-up, not a preference.
+
+**Related:** F8.AC6, F8.AC14, ADR-0008, RISKS R18, E97.
+
+---
+
+### E101 — Caddy's log kept one-time tokens, and wrote whole addresses for stray requests
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (L2, L3, I7). Production's Caddy log held two `/verify-email?token=` lines: setup, reset and verification links carry their token in the query, and the access log kept `request>uri` whole. It also held one access line with the client and peer address in full -- a scanner's plain-HTTP `GET /` with the bare IP as Host -- and a line for every healthcheck call to the admin API, 120 an hour.
+
+**Root cause.** The `(access_log)` filter masked addresses and dropped headers but not the query. It is attached to the per-site loggers; a request matching neither site went to Caddy's default logger, which has no filter, as do the admin API's own lines.
+
+**Fix.** `request>uri query { delete token; delete ev; delete id }` in `(access_log)`, and a global `log default { exclude http.log.access admin.api }` so only the filtered site logs write access lines. Verified on the local stack: `/enroll?token=..&ev=..` is logged as `/enroll`, and no admin-API line appears.
+
+**Prevention.** `test_the_access_log_keeps_no_one_time_token`, `test_no_unfiltered_access_logger_remains` (tests/unit/test_caddyfile.py).
+
+**Related:** F12.AC13, ADR-0033, E26.
+
+---
+
+### E102 — The public Caddy image carried Caddy's internal CA private keys, and the dashboard's source maps
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (L1, I1). Every `swarooprayker/tracelet-caddy` tag held `/data/caddy/pki/authorities/local/root.key` and `intermediate.key`; the repositories are public on Docker Hub. Production also served 52 `.map` files, the dashboard's whole source.
+
+**Root cause.** `caddy validate` at build time provisions the `localhost` site's TLS, which generates the internal CA under `XDG_DATA_HOME`, `/data`, inside the image layer. `sourcemap: true` in vite.config.ts.
+
+**Fix.** `web/Dockerfile` validates with `XDG_DATA_HOME`/`XDG_CONFIG_HOME` in a scratch directory removed in the same layer; `sourcemap: false`. Nothing trusted the leaked CA (no Caddy root in the owner's Windows stores; production serves only the Origin CA certificate).
+
+**Prevention.** `tl release` now refuses an image with any file under `/data` or `/config`.
+
+**Related:** ADR-0026, ADR-0033, F12.AC3.
+
+---
+
+### E103 — A wrong current password on a password change was unlimited and unrecorded
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (L11). `POST /auth/password` answered a wrong current password with a 401 and nothing else: no count toward the lockout, no audit row, and every attempt an Argon2 verification. Someone riding a session could guess the password at leisure.
+
+**Root cause.** The check predates the lockout's broadening (E97) and the step-up (E100).
+
+**Fix.** It now counts toward the lockout, ends the session at the lockout, is audited `admin.step_up_failed` `{purpose: change_password}`, and is a `422` on `current_password` (`INCORRECT`) rather than a 401 that reads as a dead session. A locked account gets `423`.
+
+**Prevention.** `test_changing_a_password_requires_the_current_one` asserts all four.
+
+**Related:** F8.AC9, F8.AC14, E97, E100.
+
+---
+
+### E104 — The running api could reach more than it uses
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (L4, L9, L13). Inside the api container: the PostgreSQL superuser's password, the raw role passwords and the migrate role's URL (owner of every table). Every container ran with Docker's default capabilities -- Caddy as root -- without `no-new-privileges` or a process limit. And a release host whose `.env` lost `TRACELET_ENV` would boot as development, with every production check off.
+
+**Root cause.** `env_file: .env` hands a service the whole file; the defaults were never narrowed; `Settings.env` defaults to `development`.
+
+**Fix.** The `api` service blanks `POSTGRES_PASSWORD`, the three raw role passwords and `TRACELET_MIGRATE_DATABASE_URL` (Alembic runs in `cli`, which keeps them), and `Settings.migrate_database_url` is now optional. `api`: `cap_drop: [ALL]`. Caddy: only `NET_BIND_SERVICE` and `DAC_READ_SEARCH` (to read the Origin key, mode 0600). All three: `no-new-privileges`, `pids_limit`. The production image sets `TRACELET_ENV=production`. Verified locally: healthy, `CapEff` 0 for the api and 0x404 for Caddy, `NoNewPrivs: 1`, the credentials empty in the api and present in `cli`.
+
+**Prevention.** `test_the_server_needs_no_migrate_credentials` (tests/unit/test_config.py). Port 80 stays published for the `direct` profile's redirect; the GCP firewall closes it under `cloudflare`.
+
+**Related:** ADR-0012, ADR-0026, ADR-0038, DATA_MODEL 12, ARCHITECTURE 5.1.
+
+---
+
+### E105 — Four small exposures: a grant, a version, a stale notice, readable dumps
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (L5, I3, I4, I5). `tracelet_app` was a member of `pg_read_all_stats`, which nothing uses and which reads every session's current query. Public `/readyz` named the PostGIS version. `/privacy` stated the environment's first-boot retention, not the `retention_policy` row the dashboard edits and the purges obey. Backups were written 0644.
+
+**Root cause.** The grant came with M7's System Health and outlived its use; `/readyz` echoed the check's detail; the notice read `Settings`; `pg_dump` writes under the default umask.
+
+**Fix.** `db/init/01` no longer grants it and the new idempotent `db/init/03-least-privilege.sh` revokes it on an existing cluster (`tl db-setup` runs it). `/readyz` says `installed`. `/privacy` reads the policy row (read-only, falling back to the seed if the database cannot answer). Backups and adopted dumps are `chmod 0600` before they are renamed into place.
+
+**Prevention.** `test_the_app_role_holds_no_extra_role`, `test_readyz_reports_all_three_checks`, `test_the_privacy_notice_states_the_retention_the_dashboard_set`, `test_a_backup_is_complete_checksummed_and_downloadable`.
+
+**Related:** F2.AC13, F12.AC9, F15.AC5, DATA_MODEL 12, NFR5.AC5.
+
+---
+
+### E106 — The VM forwarded X11 over SSH and answered LLMNR
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (L10, I6). `sshd -T` showed `x11forwarding yes`; `systemd-resolved` listened for LLMNR on 0.0.0.0:5355.
+
+**Root cause.** Debian's defaults; the host baseline (ADR-0026) did not cover sshd or resolved.
+
+**Fix.** Two baseline files, installed by `tl host-setup`: `deploy/host/sshd-tracelet.conf` (`X11Forwarding no`, validated with `sshd -t` before the reload, removed if refused) and `deploy/host/resolved-tracelet.conf` (`LLMNR=no`, `MulticastDNS=no`).
+
+**Prevention.** `tl host-check` warns while either is back.
+
+**Related:** ADR-0026, RUNBOOK 7, RISKS R31.
+
+---
+
+### E107 — Dashboard requests had no per-session limit (F11.AC6)
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (L6). SPEC F11.AC6, ADR-0010 and API section 13 specify "all other /api/v1: 120/min per session"; nothing implemented it. A runaway or hostile session could queue raw analytics queries (RISKS R25) on the single vCPU.
+
+**Root cause.** The limit was specified at Gate 2 and never built; no test asserted it.
+
+**Fix.** `current_principal` checks `API_PER_SESSION` (120 a minute, burst 60) after authentication, keyed on the session, and answers `429` with `Retry-After`. Editable on System Health (F11.AC9).
+
+**Prevention.** `test_dashboard_requests_are_limited_per_session`.
+
+**Related:** F11.AC6, F11.AC9, ADR-0010, API 13.
+
+---
+
+### E108 — PR CI broke on two things the local gate does not see
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** PR #19's CI failed where `tl verify` was green: the integration job stopped at
+"need the PostgreSQL 16 client" (`pg_dump (PostgreSQL) 18.7`), and mypy reported E99's
+`type: ignore` as unused -- the same mypy 1.20.2 and pydantic 2.14.4 that need it locally.
+
+**Root cause.** The runner image moved its default PostgreSQL client to 18 (`ubuntu-latest`,
+PGDG). The mypy difference was not pinned down; the local tools image and the runner resolve
+the same versions but disagree on that one line. Separately, CI's inline copy of `db/init/01`
+still granted `pg_read_all_stats`, which E105's new test would have failed on next.
+
+**Fix.** The integration job is pinned to `ubuntu-24.04`, whose default client is 16 (Ubuntu
+26.04 has no `postgresql-client-16` package: installing it failed); the inline role setup
+drops the grant; the ignore becomes `type: ignore[arg-type, unused-ignore]`, correct in
+both environments.
+
+**Prevention.** Recorded: CI's copy of `db/init` must change with it (the workflow says so), and
+a tool version is not the whole environment.
+
+**Related:** E99, E105, ADR-0022, F14.AC7.
+
+---
+
 Add entries here as bugs are found and fixed. Use the next available `E<n>` identifier and
 the same structure: symptom, root cause, fix, **prevention**.
 

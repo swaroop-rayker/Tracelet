@@ -40,6 +40,7 @@ from tracelet.inference.models import VisitCandidate
 from tracelet.inference.sources import (
     Gps,
     IPAddress,
+    SourceEmpty,
     SourceInput,
     SourceUnavailable,
     asn_org,
@@ -101,6 +102,7 @@ class VisitFacts:
     gps_accuracy_m: Decimal | None
     tz_iana: str | None
     cf_colo: str | None
+    cf_country: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +170,10 @@ async def _timed(
         found = await asyncio.wait_for(work(), timeout=timeout_ms / 1000)
     except TimeoutError:
         return [], SourceOutcome(source, "timeout", _ms(started))
+    except SourceEmpty as exc:
+        return [], SourceOutcome(
+            source, "empty", _ms(started), {"reason": exc.reason, **exc.detail}
+        )
     except SourceUnavailable as exc:
         return [], SourceOutcome(source, "unavailable", _ms(started), {"reason": exc.reason})
     except Exception as exc:  # noqa: BLE001 - one source failing must not fail the visit (F4.AC18)
@@ -240,7 +246,12 @@ async def infer_visit(
                 for c in rdns.produce(ptr, toolkit.lexicon)
             ]
             candidates.extend(found)
-            detail = {} if ptr else {"reason": "no_ptr_record"}
+            detail: dict[str, object] = {}
+            if not ptr:
+                detail = {"reason": "no_ptr_record"}
+            elif not found:
+                # The masked name, as the candidate evidence shows it (F12.AC13).
+                detail = {"reason": "no_place_code_in_name", "ptr": rdns.mask_ptr(ptr)}
             outcomes.append(
                 SourceOutcome(
                     InferenceSource.RDNS, "ok" if found else "empty", _ms(started), detail
@@ -258,6 +269,7 @@ async def infer_visit(
         gps=_gps(facts),
         tz_iana=facts.tz_iana,
         cf_colo=facts.cf_colo,
+        cf_country=facts.cf_country,
         asn=asn,
     )
 
@@ -565,7 +577,7 @@ async def persist(
         result.visit_id,
         evaluation,
         reporting_tz=config.reporting_tz,
-        base_url=config.public_base_url,
+        base_url=config.dashboard_base_url,
     )
     if enqueued.queued:
         log.info(
@@ -626,6 +638,7 @@ async def _claim(
                 v.gps_accuracy_m,
                 v.tz_iana,
                 v.cf_colo,
+                v.cf_country,
             ),
             v,
         )

@@ -1,7 +1,7 @@
 # ARCHITECTURE — Tracelet
 
 **Status:** approved at Gate 3, 2026-09-25.
-Decisions here are recorded individually in `docs/decisions/ADR-0001` through `ADR-0030`.
+Decisions here are recorded individually in `docs/decisions/ADR-0001` through `ADR-0040`.
 This document says **what the parts are and how data moves between them**. The ADRs say
 **why**. If you change anything in this file, the ADR comes first — CLAUDE.md section 2.
 
@@ -118,7 +118,7 @@ GET /r/{slug}        (bare /r and /r/ resolve the default link instead — F1.AC
  ├─7  mint enrichment nonce = HMAC(visit_id ‖ ip_prefix ‖ exp), 60 s TTL     [F2.AC6]
  │
  └─8  200 text/html — Jinja2, inline critical CSS, zero external assets      [F2.AC1]
-       ├── visible notice + /privacy link + "Continue now" (real href)       [RW-4]
+       ├── a small /privacy link only; consent text when asking    [RW-4, row 49]
        ├── <noscript><meta http-equiv="refresh" content="0;url=…">           [F2.AC3]
        ├── CSS-hidden honeypot link + hidden form field                      [F5.AC6]
        └── inline nonce'd JS, additive only:
@@ -129,8 +129,11 @@ GET /r/{slug}        (bare /r and /r/ resolve the default link instead — F1.AC
              • canvas / audio / font / WebGL hashes
              • headless + spoof probes                                      [F5.AC3-5]
              • geolocation only if already granted, never prompts           [F4.AC1]
-             • POST /api/v1/s/{nonce}   fetch(…, {keepalive: true})
+             • POST /r {token,…}  fetch(…, {keepalive: true}), sendBeacon   [ADR-0034]
+               only on failure; await the answer ≤ 400 ms, then replace()
              • hard redirect timer at link.interstitial_ms, cap 1500 ms      [F2.AC5]
+       ├── <noscript><img src=/r?id=<token>&js=0> → js_blocked at once   [ADR-0034]
+       └── server_hints: UA tokens, Accept-Language, Client Hints, cf-* [ADR-0034]
                     │
    ┌────────────────┴─────────────────┐
    │                                  │
@@ -197,6 +200,7 @@ field sets. See ADR-0005; the deep explanation with worked numbers is in
   PTR record   ────►│ S6  rDNS city-code lexicon   ★ India key  │
   ASN + org    ────►│ S7  ISP org-name parsing                  │
   CF-Ray       ────►│ S8  edge colo → metro        ★ webview-safe│
+  CF-IPCountry ────►│     (only in that country, ADR-0040)      │
   IP /24 (out) ───►│ S9  ipwho.is, by prefix      toggleable    │
   browser tz   ────►│ S11 timezone cross-check     rejects only  │
                     └────────────────────┬──────────────────────┘
@@ -436,7 +440,7 @@ one from the same carrier and browser takes that visit's identity (a fifth read)
 
 | Kind | Where it lives | Notes |
 |---|---|---|
-| Secrets (DB password, HMAC peppers, IP key, Telegram token, API keys) | environment variables and `0400` files; the IP key is a file **outside** the DB volume | Never in the database, never logged, never returned by an API — F12.AC3 |
+| Secrets (DB password, HMAC peppers, IP key, Telegram token, API keys) | environment variables and `0400` files; the IP key is a file **outside** the DB volume | Never in the database, never logged, never returned by an API — F12.AC3. Each container gets what it uses: the running `api` holds no superuser, raw role or migrate credential (`cli` does, for Alembic), runs with no Linux capability and `no-new-privileges`; Caddy keeps only `NET_BIND_SERVICE` and `DAC_READ_SEARCH` (ERRORS E104) |
 | Deployment shape (domain, Cloudflare mode, worker count, memory limits) | `.env`, documented in `.env.example` | Domain-agnostic so one image serves both domain paths — F13.AC5 |
 | Runtime behaviour (inference toggles, weights, thresholds, rate limits, retention, quiet hours) | database: inference settings **versioned** (F4.AC14); quiet hours in `app_settings` (M6) | Editable from the dashboard, no restart. Inference settings roll back to any version; other settings are audit-logged with the old and new value, and restoring one is another change |
 
@@ -457,8 +461,13 @@ one from the same carrier and browser takes that visit's identity (a fifth read)
   TRUSTED    offline geo databases (checksum-verified on install),
              the process environment, the IP key file.
   ─────────────────────────────────────────────────────────────────────────────
-  EXTERNAL   Telegram, ipwho.is, Nominatim: responses are data,
-             never instructions; every call has a timeout and a breaker.
+  EXTERNAL   Telegram, ipwho.is, Nominatim, Brevo (email, ADR-0035), Have I Been
+             Pwned's range API (5 hex characters of a password's SHA-1 only):
+             responses are data, never instructions; every call has a timeout.
+  ─────────────────────────────────────────────────────────────────────────────
+  EDGE       Behind Cloudflare (ADR-0033): Caddy trusts Cloudflare's ranges for its
+             own log; the app still checks X-Tracelet-Peer-IP itself. The link host
+             serves only /r, /r/*, /privacy -- in Caddy and in HostGateMiddleware.
 ```
 
 **The enrichment payload is attacker-controlled.** A client can claim any screen size,
@@ -761,7 +770,7 @@ load. `TRACELET_DB_MAX_CONNECTIONS` must be kept in step with the
 
 | Spike | Size | Mitigation |
 |---|---|---|
-| Argon2id verification | 32 MB × concurrent logins | **Pinned to `m=32MiB, t=3, p=1`. Library defaults of 64 MiB to 1 GiB would OOM the box on one login.** Logins are serialised by rate limit |
+| Argon2id verification | 32 MB, one at a time | **Pinned to `m=32MiB, t=3, p=1`. Library defaults of 64 MiB to 1 GiB would OOM the box on one login.** Since ERRORS E96 every hash and verification runs in one dedicated thread per worker (`crypto.hashing.off_loop`), so concurrent attempts queue rather than overlap, and the event loop -- the redirect path -- keeps running while one hashes |
 | `pg_dump` | ~40 MB | Scheduled off-peak, streamed and compressed. A subprocess of the API, inside its `mem_limit` (ADR-0022) |
 | `pg_restore` into `tracelet_verify` | ~40 MB, plus the database's size on disk while it exists | Monthly, off-peak; refuses to start without the free disk; the scratch database is dropped whatever the outcome (ADR-0022) |
 | `tl restore` (bare-metal) | `pg_restore` inside the `db` container's limit; the dump twice on disk (the copy and the container's `/tmp`) | By hand, once, before the api starts, into a new volume only; the copies are removed afterwards (ADR-0030) |
@@ -776,6 +785,7 @@ load. `TRACELET_DB_MAX_CONNECTIONS` must be kept in step with the
 | Scheduler, per worker | Two asyncio tasks | Negligible. The lock-holding session is one pooled connection for the length of a tick |
 | Jinja2 environment, per worker | Four compiled templates | Under 1 MB |
 | Cloudflare range table | 22 networks, module constant | Negligible |
+| Argon2 thread, per worker (E96) | One thread, idle between sign-ins | A thread stack, a few hundred KB resident; the 32 MiB working set only while hashing, as before |
 
 **Added in M3:**
 
@@ -889,6 +899,12 @@ waiting for the M9 deploy (declined by the owner). Production memory cost: **zer
 started there); 96 MiB `mem_limit` where it runs. M8's accuracy code is plain Python on
 existing dependencies (no numpy, CLAUDE.md §5).
 
+**M9.2 adds two Python rows and no frontend row** (ADR-0035): `email-validator` and
+`dnspython`, both pure Python, imported only on the admin path (the capture path never
+loads them). Expected RSS: about 6 MB once the first address is checked. Brevo and Have I
+Been Pwned are reached through the existing `httpx`. The Caddy image gains the edge profiles
+(`caddy/edge/`) and no module.
+
 **M9 adds two workstation-only images and no runtime dependency.**
 - `mcr.microsoft.com/playwright/python:v1.63.0-noble` with `playwright==1.63.0`
   (`qa/Dockerfile`, the `live-check` service, its own `live` profile so `tl verify` never
@@ -930,7 +946,7 @@ Production memory cost of both: **zero**. Neither is ever started on the VM.
 | **Rejected: `celery` / `arq`** | — | Requires a broker; the outbox is transactionally stronger — ADR-0009 |
 | dev: `pytest`, `pytest-asyncio`, `ruff`, `mypy`, `types-psutil` (M7: psutil ships no type information, and `mypy --strict` needs it) | Test and quality toolchain | — |
 | **Rejected: `testcontainers`** | — | CI PostgreSQL is a GitHub Actions service container; no dependency needed |
-| **Rejected: `email-validator` + `dnspython`** | — | Arrived as a side effect of `pydantic.EmailStr` and crash-looped the API (docs/ERRORS.md E9). This system sends **no email at all** — Gate 1 declined SMTP and recovery runs over Telegram — so an admin address is purely a login identifier, and two packages for RFC 5322 conformance on a string nothing is delivered to fails ES5. Replaced with a constrained string in `auth/types.py` |
+| `email-validator`, `dnspython` | **M9.2 (ADR-0035).** Email is now sent, so an address an owner enters must be deliverable: RFC 5321/5322 syntax with IDNA 2008, then MX / null-MX / A lookups through dnspython's asynchronous resolver, 3 s budget. M1 rejected the pair (ERRORS E9) because nothing was sent; login inputs still use the constrained string in `auth/types.py` | a hand-written RFC 5322 parser (IDNA and octet limits are easy to get wrong), DNS over HTTPS through `httpx` (sends every admin's domain to a third party), SMTP `RCPT` probing (port 25 blocked on GCP, unreliable) |
 | **Rejected for now: `ua-parser`** | — | Its rule set compiles into every worker for a precision nothing in M2 consumes. `capture/useragent.py` answers the questions M2 needs -- which webview, which preview fetcher, roughly what device -- and returns `None` rather than guessing. M4's classifier is the place to revisit it, with evidence of what the modest parser gets wrong |
 | **Rejected: a QR-code renderer** | — | `qrcode`/`segno` would save one or two admins a single manual entry at enrolment. Every authenticator app accepts a typed base32 secret, so the enrolment page shows the secret and the `otpauth://` URI instead (`auth/totp.py::provisioning_hint`). Worth revisiting if the admin count grows |
 
@@ -1013,7 +1029,8 @@ tracelet/
 │   │   ├── notify/                 # outbox, Telegram client, alert types
 │   │   ├── workflow/               # annotations, saved views
 │   │   ├── audit/                  # the append-only audit writer
-│   │   ├── auth/                   # sessions, TOTP, recovery, CSRF, admins
+│   │   ├── auth/                   # sessions, TOTP, recovery, CSRF, admins; passwords
+│   │   │                           #   (pepper, strength), emailcheck, channels (ADR-0035/36)
 │   │   ├── ratelimit/              # GCRA in PostgreSQL
 │   │   ├── health/                 # host metrics, geo DB status, degradation
 │   │   ├── lifecycle/              # retention, purge, backup, restore check,

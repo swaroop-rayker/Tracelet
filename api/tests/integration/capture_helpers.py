@@ -106,8 +106,9 @@ async def visit(
 
 
 def nonce_from(response: Response) -> str:
-    match = re.search(r'"nonce":\s*"([A-Za-z0-9_-]+)"', response.text)
-    assert match, "no enrichment nonce in the capture page"
+    """The page's token -- `token` in its config since ADR-0034."""
+    match = re.search(r'"token":\s*"([A-Za-z0-9_-]+)"', response.text)
+    assert match, "no enrichment token in the capture page"
     return match.group(1)
 
 

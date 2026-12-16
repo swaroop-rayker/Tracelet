@@ -40,6 +40,7 @@ from tracelet.auth.models import (
     AdminRole,
     AdminStatus,
     AuditLog,
+    EnrollmentToken,
     PasswordResetToken,
 )
 from tracelet.config import Settings
@@ -444,3 +445,41 @@ async def audit_details_for_target(target_id: uuid.UUID, action: str) -> list[di
             .order_by(AuditLog.id)
         )
         return [dict(row) for row in rows.scalars()]
+
+
+def wrong_code(secret: str) -> str:
+    """A six-digit code the server will certainly refuse: none of the steps it accepts."""
+    accepted = {TotpClock.at(secret, totp.current_step() + d) for d in (-1, 0, 1, 2)}
+    return next(
+        code for code in ("000000", "111111", "222222", "333333", "444444") if code not in accepted
+    )
+
+
+async def set_failures(
+    admin_id: uuid.UUID, *, count: int, locked_until: dt.datetime | None
+) -> None:
+    """Put an account's failure counter and lockout in a given state."""
+    async with session_scope() as db:
+        await db.execute(
+            text(
+                "UPDATE admins SET failed_login_count = :count, locked_until = :until "
+                "WHERE id = :id"
+            ),
+            {"count": count, "until": locked_until, "id": str(admin_id)},
+        )
+
+
+async def seed_enrollment_token(admin_id: uuid.UUID, *, created_by: uuid.UUID | None) -> str:
+    """Insert a live setup link straight in the database, beside any other: a link issued
+    before ERRORS E98, when a new one did not retire the old."""
+    token = new_token(32)
+    async with session_scope() as db:
+        db.add(
+            EnrollmentToken(
+                admin_id=admin_id,
+                token_hash=sha256_bytes(token),
+                expires_at=dt.datetime.now(dt.UTC) + dt.timedelta(hours=24),
+                created_by=created_by,
+            )
+        )
+    return token

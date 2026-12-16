@@ -38,6 +38,8 @@ async def test_readyz_reports_all_three_checks(db_client: AsyncClient) -> None:
 
     assert body["checks"]["database"]["ok"] is True, body["checks"]["database"]["detail"]
     assert body["checks"]["postgis"]["ok"] is True, body["checks"]["postgis"]["detail"]
+    # Public: whether PostGIS works, never which version (ERRORS E105).
+    assert body["checks"]["postgis"]["detail"] == "installed"
 
     # Migrations may legitimately be unapplied in a bare CI database. Readiness
     # must report that accurately rather than claiming ready -- serving traffic

@@ -14,7 +14,7 @@ from functools import cache
 from pathlib import Path
 from typing import Final
 
-from tracelet.inference.sources import SourceInput, SourceUnavailable
+from tracelet.inference.sources import SourceEmpty, SourceInput, SourceUnavailable
 from tracelet.inference.types import Candidate, GeoLevel, InferenceSource
 
 ZONE_TABLES: Final = (
@@ -57,7 +57,7 @@ def countries_for(tz_iana: str | None) -> frozenset[str] | None:
 
 async def produce(inp: SourceInput) -> list[Candidate]:
     if not inp.tz_iana:
-        return []
+        raise SourceEmpty("no_browser_time_zone")
     if not zone_countries():
         raise SourceUnavailable("zone_table_missing")
     countries = countries_for(inp.tz_iana)

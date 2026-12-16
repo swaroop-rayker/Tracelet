@@ -20,7 +20,7 @@ from importlib import resources
 from typing import Any
 
 from tracelet.capture.models import AsnType, ConnectionClass
-from tracelet.inference.sources import SourceInput
+from tracelet.inference.sources import SourceEmpty, SourceInput
 from tracelet.inference.sources.rdns import Lexicon
 from tracelet.inference.types import AsnInfo, Candidate, GeoLevel, InferenceSource
 
@@ -98,11 +98,12 @@ async def produce(inp: SourceInput, lexicon: Lexicon) -> list[Candidate]:
     full city names only -- never its short codes, which would fire on ordinary words."""
     org = inp.asn.org
     if not org:
-        return []
+        raise SourceEmpty("no_organisation_name")
     words = set(_WORDS.findall(org.casefold()))
     entry = lexicon.match_name(words)
     if entry is None:
-        return []
+        # The operator's registered name (an ISP's, never a person's).
+        raise SourceEmpty("no_place_in_name", org=org)
     return [
         Candidate(
             source=InferenceSource.ASN_ORG,

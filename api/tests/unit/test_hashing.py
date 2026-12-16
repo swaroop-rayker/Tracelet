@@ -12,12 +12,14 @@ A test that only checked "memory_cost is configured" would pass after someone
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable
 
 import pytest
 from argon2.low_level import Type
 
+from tracelet.crypto import hashing
 from tracelet.crypto.hashing import (
     ARGON2_HASH_LEN,
     ARGON2_MEMORY_KIB,
@@ -210,3 +212,27 @@ def test_new_token_is_unique_and_high_entropy() -> None:
     assert len(tokens) == 64
     # 32 random bytes base64url-encoded: 43 characters, no padding.
     assert all(len(token) >= 43 for token in tokens)
+
+
+# ---------------------------------------------------------------------------
+# Off the event loop (ERRORS E96)
+# ---------------------------------------------------------------------------
+
+
+async def test_argon2_runs_in_one_thread_off_the_event_loop() -> None:
+    """Inline, every verification froze the single worker's event loop -- and with it every
+    capture in flight. One thread, not a pool: concurrent attempts queue, so the transient
+    memory stays at one 32 MiB working set (CLAUDE.md section 5)."""
+
+    loop_thread = threading.get_ident()
+    used = {await hashing.off_loop(threading.get_ident) for _ in range(4)}
+
+    assert loop_thread not in used
+    assert len(used) == 1
+    assert hashing._ARGON2_THREAD._max_workers == 1
+
+
+async def test_a_hash_made_off_the_loop_verifies() -> None:
+
+    stored = await hashing.off_loop(hashing.hash_password, "correct horse battery staple")
+    assert await hashing.off_loop(hashing.verify_password, stored, "correct horse battery staple")

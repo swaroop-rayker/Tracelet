@@ -83,6 +83,9 @@ async def readyz(response: Response) -> ReadinessResponse:
     # running them against an unreachable database only produces noise.
     if db_ok:
         gis_ok, gis_detail = await postgis_available()
+        # Public, so it says whether PostGIS works, not which version (ERRORS E105).
+        if gis_ok:
+            gis_detail = "installed"
         migrations = await migration_state()
         migration_ok, migration_detail = migrations.up_to_date, migrations.detail
     else:

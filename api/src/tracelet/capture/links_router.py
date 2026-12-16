@@ -236,7 +236,7 @@ async def list_links(
         .tuples()
         .all()
     )
-    return [_out(link, settings.public_base_url, int(counts.get(link.id, 0))) for link in links]
+    return [_out(link, settings.link_base_url, int(counts.get(link.id, 0))) for link in links]
 
 
 @router.get("/{link_id}", response_model=LinkOut, summary="One link")
@@ -245,7 +245,7 @@ async def get_link(
 ) -> LinkOut:
     del principal
     link = await _get(db, link_id)
-    return _out(link, settings.public_base_url, await _visit_count(db, link.id))
+    return _out(link, settings.link_base_url, await _visit_count(db, link.id))
 
 
 # ---------------------------------------------------------------------------
@@ -270,9 +270,7 @@ async def create_link(
     db: DbSession,
     settings: Config,
 ) -> LinkOut:
-    destination = await validate_destination(
-        payload.destination_url, own_host=settings.site_address
-    )
+    destination = await validate_destination(payload.destination_url, own_host=settings.own_hosts)
     if await _slug_taken(db, payload.slug):
         raise _slug_conflict()
 
@@ -313,7 +311,7 @@ async def create_link(
         trace_id=getattr(request.state, "trace_id", None),
         detail={"slug": link.slug, "destination_url": destination, "is_default": link.is_default},
     )
-    return _out(link, settings.public_base_url, 0)
+    return _out(link, settings.link_base_url, 0)
 
 
 @router.patch(
@@ -343,7 +341,7 @@ async def update_link(
     # handler that mutated and then rejected would commit the mutation (E14).
     if payload.destination_url is not None:
         destination = await validate_destination(
-            payload.destination_url, own_host=settings.site_address
+            payload.destination_url, own_host=settings.own_hosts
         )
         if destination != link.destination_url:
             changes["destination_url"] = destination
@@ -384,7 +382,7 @@ async def update_link(
             trace_id=getattr(request.state, "trace_id", None),
             detail=detail,
         )
-    return _out(link, settings.public_base_url, await _visit_count(db, link.id))
+    return _out(link, settings.link_base_url, await _visit_count(db, link.id))
 
 
 @router.post(
@@ -440,7 +438,7 @@ async def clone_link(
         trace_id=getattr(request.state, "trace_id", None),
         detail={"from_link": str(source.id), "from_slug": source.slug, "slug": clone.slug},
     )
-    return _out(clone, settings.public_base_url, 0)
+    return _out(clone, settings.link_base_url, 0)
 
 
 @router.post(
@@ -487,7 +485,7 @@ async def make_default(
             trace_id=getattr(request.state, "trace_id", None),
             detail={"previous": str(previous) if previous else None},
         )
-    return _out(link, settings.public_base_url, await _visit_count(db, link.id))
+    return _out(link, settings.link_base_url, await _visit_count(db, link.id))
 
 
 @router.post(
@@ -528,7 +526,7 @@ async def archive_link(
             trace_id=getattr(request.state, "trace_id", None),
             detail={"slug": link.slug},
         )
-    return _out(link, settings.public_base_url, await _visit_count(db, link.id))
+    return _out(link, settings.link_base_url, await _visit_count(db, link.id))
 
 
 class GeofenceRef(BaseModel):

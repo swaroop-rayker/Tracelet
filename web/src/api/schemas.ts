@@ -219,7 +219,17 @@ const visitSummaryShape = {
     browser: z.string().nullable(),
     is_inapp_webview: z.boolean(),
     webview_host: z.string().nullable(),
+    // ADR-0034: the client's value, else the request's hint; each *_source names which.
     screen: z.string().nullable(),
+    screen_source: z.string().nullable(),
+    dpr: z.number().nullable(),
+    dpr_source: z.string().nullable(),
+    model: z.string().nullable(),
+    model_source: z.string().nullable(),
+    timezone: z.string().nullable(),
+    timezone_source: z.string().nullable(),
+    languages: z.array(z.string()).nullable(),
+    languages_source: z.string().nullable(),
     cpu_cores: z.number().nullable(),
     device_memory_gb: z.number().nullable(),
     gpu_renderer: z.string().nullable(),
@@ -227,6 +237,10 @@ const visitSummaryShape = {
   geofence: z.object({ state: geofenceState.nullable(), matched: z.array(z.string()) }),
   visitor_id: z.string().nullable(),
   is_returning: z.boolean().nullable(),
+  capture_mode: z.string().nullable(),
+  // ADR-0037: a datacenter visit whose device was classified human elsewhere.
+  vpn_person: z.boolean(),
+  automation: z.object({ kind: z.string(), name: z.string().nullable() }).nullable(),
 };
 
 export const visitSummarySchema: z.ZodType<S['VisitSummary']> = z.object(visitSummaryShape);
@@ -304,6 +318,8 @@ export const visitDetailSchema: z.ZodType<S['VisitDetail']> = z.object({
     }),
   ),
   client: z.record(z.string(), z.unknown()),
+  // ADR-0034: what the request itself said about the device, each value with its source.
+  fallback: z.record(z.string(), z.unknown()).nullable(),
   request: z.record(z.string(), z.unknown()),
   referer: z.string().nullable(),
   utm: z.record(z.string(), z.string()).nullable(),

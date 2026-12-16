@@ -76,3 +76,56 @@ export function visitTitle(iso: string, zone: string): string {
   const day = date.toLocaleDateString('en-IN', { timeZone: zone, day: 'numeric', month: 'short' });
   return `Visit at ${time}, ${day}`;
 }
+
+// ---------------------------------------------------------------------------
+// ADR-0034: where a shown device value came from, and how the visit was enriched
+// ---------------------------------------------------------------------------
+
+const SOURCES: Readonly<Record<string, string>> = {
+  client: 'reported by the page',
+  'ua.instagram': "from Instagram's user agent",
+  'ua.facebook': "from Facebook's user agent",
+  'ua.messenger': "from Messenger's user agent",
+  'ua.android': 'from the user agent',
+  'ua.model_table': 'from the device model',
+  'client-hints': 'from Client Hints',
+  'accept-language': 'from Accept-Language',
+  'cf-timezone': 'from Cloudflare',
+  'cf-location': 'from Cloudflare',
+};
+
+export function sourceLabel(source: string | null): string {
+  if (source === null) return '';
+  return SOURCES[source] ?? source;
+}
+
+const CAPTURE_MODES: Readonly<Record<string, string>> = {
+  client_js: 'The page reported back',
+  server_fallback: 'Server only: the page never reported back',
+  js_blocked: 'No script ran in this browser',
+};
+
+export function captureModeLabel(mode: string | null): string {
+  return mode === null ? 'Waiting for the page' : (CAPTURE_MODES[mode] ?? mode);
+}
+
+// ---------------------------------------------------------------------------
+// ADR-0037: what makes an automated visit automated
+// ---------------------------------------------------------------------------
+
+const AUTOMATION_KIND: Readonly<Record<string, string>> = {
+  ai_agent: 'AI agent',
+  crawler: 'Crawler or link preview',
+  hosting: 'Hosting network',
+  tor: 'Tor exit',
+  bot: 'Bot',
+  spam: 'Malicious automation',
+  spoofed: 'Contradicting claims',
+};
+
+export function automationText(visit: VisitSummary): string {
+  const automation = visit.automation;
+  if (automation === null) return '—';
+  const kind = AUTOMATION_KIND[automation.kind] ?? automation.kind.replace(/_/g, ' ');
+  return automation.name === null ? kind : `${kind} · ${automation.name}`;
+}

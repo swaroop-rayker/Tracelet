@@ -13,18 +13,18 @@ import zoneinfo
 from typing import Literal
 
 import structlog
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from tracelet.audit import log as audit
-from tracelet.auth import recovery, sessions, totp
+from tracelet.auth import channels, recovery, sessions, totp
 from tracelet.auth.dependencies import (
     Config,
     CurrentPrincipal,
     DbSession,
     client_ip,
 )
-from tracelet.auth.models import AdminRole, AdminStatus
+from tracelet.auth.models import Admin, AdminRole, AdminStatus
 from tracelet.auth.service import (
     authenticate_password,
     authenticate_recovery_code,
@@ -36,9 +36,10 @@ from tracelet.auth.service import (
     confirm_password_reset,
     confirm_totp,
     request_password_reset,
+    verify_step_up,
 )
 from tracelet.auth.types import AdminEmail
-from tracelet.errors import NotFound, RateLimited
+from tracelet.errors import FieldError, NotFound, RateLimited, ValidationFailed
 from tracelet.ratelimit import gcra
 
 log = structlog.get_logger(__name__)
@@ -98,6 +99,17 @@ class MeResponse(BaseModel):
     # The zone analytics buckets are cut in (ADR-0016), so the dashboard can ask for
     # "the last 7 days" on the same day boundaries the rollups use.
     reporting_tz: str
+    # ADR-0035: the email channel and the account holder's choice of channel.
+    email_verified: bool
+    email_bounced: bool
+    email_bounce_reason: str | None
+    recovery_channel: Literal["telegram", "email"]
+    signin_alerts: bool
+    # Whether this server can send by email or Telegram at all, so the UI can say so.
+    email_available: bool
+    telegram_available: bool
+    # ADR-0033: where share links live (the link host behind Cloudflare).
+    link_base_url: str
 
 
 class ResetRequest(BaseModel):
@@ -117,6 +129,8 @@ class ChangePasswordRequest(BaseModel):
 class EnrollRequest(BaseModel):
     token: str = Field(min_length=1, max_length=256)
     password: str = Field(min_length=1, max_length=512)
+    # ADR-0035: present when the invitation arrived by email; finishing proves the address.
+    email_token: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class EnrollResponse(BaseModel):
@@ -127,6 +141,13 @@ class EnrollResponse(BaseModel):
     recovery_codes: list[str]
     hint: str
     confirm_token: str
+
+
+class RegenerateCodesRequest(BaseModel):
+    """Both factors again (ERRORS E100): a session alone does not mint recovery codes."""
+
+    current_password: str = Field(min_length=1, max_length=512)
+    code: str = Field(min_length=6, max_length=10)
 
 
 class TotpConfirmRequest(BaseModel):
@@ -151,6 +172,10 @@ class TelegramVerifyStart(BaseModel):
 
 class TelegramVerifyConfirm(BaseModel):
     code: str = Field(min_length=4, max_length=10)
+
+
+class EmailVerifyConfirm(BaseModel):
+    token: str = Field(min_length=16, max_length=256)
 
 
 # ---------------------------------------------------------------------------
@@ -225,6 +250,7 @@ async def login(
 
     challenge = await authenticate_password(
         db,
+        settings,
         email=payload.email,
         password=payload.password,
         ip=ip,
@@ -243,16 +269,22 @@ async def login(
         "replayed within its window."
     ),
 )
-async def mfa(payload: MfaRequest, request: Request, db: DbSession, settings: Config) -> Response:
+async def mfa(
+    payload: MfaRequest,
+    request: Request,
+    db: DbSession,
+    settings: Config,
+    background: BackgroundTasks,
+) -> Response:
     ip = client_ip(request, settings)
     await _enforce(
         db,
         key=sessions.prefix_of(ip) or "unknown",
-        limit=gcra.MFA_PER_IDENTIFIER,
+        limit=gcra.MFA_PER_PREFIX,
         detail="Too many code attempts.",
     )
 
-    _, issued = await complete_mfa(
+    admin, issued = await complete_mfa(
         db,
         settings,
         mfa_token=payload.mfa_token,
@@ -261,6 +293,7 @@ async def mfa(payload: MfaRequest, request: Request, db: DbSession, settings: Co
         user_agent=request.headers.get("user-agent"),
         trace_id=getattr(request.state, "trace_id", None),
     )
+    _alert_after(background, request, settings, admin, ip=ip, via="password and authenticator")
     result = Response(status_code=status.HTTP_204_NO_CONTENT)
     _set_session_cookie(result, token=issued.token, expires_at=issued.expires_at)
     # Returned in a header rather than the body because the body is empty; the SPA
@@ -279,11 +312,23 @@ async def mfa(payload: MfaRequest, request: Request, db: DbSession, settings: Co
     ),
 )
 async def use_recovery_code(
-    payload: RecoveryCodeRequest, request: Request, db: DbSession, settings: Config
+    payload: RecoveryCodeRequest,
+    request: Request,
+    db: DbSession,
+    settings: Config,
+    background: BackgroundTasks,
 ) -> Response:
     ip = client_ip(request, settings)
     # Tighter than the password limit: each attempt costs ten Argon2 verifications at
-    # 32 MiB, so this is a memory-amplification vector as well as a credential one.
+    # 32 MiB, so this is a memory-amplification vector as well as a credential one. The
+    # network first (ERRORS E96): before any lookup, and before a made-up address can
+    # even create a bucket of its own.
+    await _enforce(
+        db,
+        key=sessions.prefix_of(ip) or "unknown",
+        limit=gcra.RECOVERY_PER_PREFIX,
+        detail="Too many recovery attempts from this network.",
+    )
     await _enforce(
         db,
         key=payload.email.lower(),
@@ -291,7 +336,7 @@ async def use_recovery_code(
         detail="Too many recovery attempts.",
     )
 
-    _, issued, remaining = await authenticate_recovery_code(
+    admin, issued, remaining = await authenticate_recovery_code(
         db,
         email=payload.email,
         code=payload.code,
@@ -299,11 +344,38 @@ async def use_recovery_code(
         user_agent=request.headers.get("user-agent"),
         trace_id=getattr(request.state, "trace_id", None),
     )
+    _alert_after(background, request, settings, admin, ip=ip, via="a recovery code")
     result = Response(status_code=status.HTTP_204_NO_CONTENT)
     _set_session_cookie(result, token=issued.token, expires_at=issued.expires_at)
     result.headers[sessions.CSRF_HEADER] = issued.csrf_token
     result.headers["X-Recovery-Remaining"] = str(remaining)
     return result
+
+
+def _alert_after(
+    background: BackgroundTasks,
+    request: Request,
+    settings: Config,
+    admin: Admin,
+    *,
+    ip: str | None,
+    via: str,
+) -> None:
+    """ADR-0035: a sign-in alert, if the admin asked for them -- sent after the response."""
+    alert = channels.signin_alert_for(
+        admin,
+        settings,
+        network=sessions.prefix_of(ip),
+        user_agent=request.headers.get("user-agent"),
+        via=via,
+    )
+    if alert is not None:
+        background.add_task(
+            channels.deliver_signin_alert,
+            alert,
+            getattr(request.state, "trace_id", None),
+            settings,
+        )
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, summary="End this session")
@@ -344,6 +416,15 @@ async def me(principal: CurrentPrincipal, db: DbSession, settings: Config) -> Me
         session_id=str(principal.session.id),
         session_expires_at=principal.session.expires_at,
         reporting_tz=settings.reporting_tz,
+        email_verified=admin.email_verified_at is not None,
+        email_bounced=admin.email_bounced_at is not None,
+        email_bounce_reason=admin.email_bounce_reason,
+        recovery_channel="email" if admin.recovery_channel == "email" else "telegram",
+        signin_alerts=admin.signin_alerts,
+        email_available=settings.email_enabled,
+        telegram_available=settings.telegram_bot_token is not None
+        and bool(settings.telegram_bot_token.get_secret_value()),
+        link_base_url=settings.link_base_url,
     )
 
 
@@ -355,6 +436,10 @@ class PreferencesRequest(BaseModel):
     theme: Theme | None = None
     timezone: str | None = Field(default=None, min_length=1, max_length=64)
     health_refresh_seconds: HealthRefresh | None = None
+    # ADR-0035. Not display preferences: these decide where security messages go, so a
+    # change is audited and a channel must be verified before it can be chosen.
+    recovery_channel: Literal["telegram", "email"] | None = None
+    signin_alerts: bool | None = None
 
     @field_validator("timezone")
     @classmethod
@@ -372,17 +457,64 @@ class PreferencesRequest(BaseModel):
 @router.patch(
     "/me/preferences",
     response_model=MeResponse,
-    summary="Change your own theme, display timezone or System Health refresh interval",
+    summary="Change your own preferences, and where your security messages go",
     description=(
-        "Display only. The theme is semi-dark unless changed (F9.AC16); the timezone is "
-        "how timestamps are shown to you, not how analytics are bucketed (ADR-0016); the "
-        "refresh interval is how often System Health polls for you (F10.AC1). "
-        "Not audited: it changes nothing anyone else sees."
+        "The theme is semi-dark unless changed (F9.AC16); the timezone is how timestamps "
+        "are shown to you, not how analytics are bucketed (ADR-0016); the refresh interval "
+        "is how often System Health polls for you (F10.AC1). Those are display only and "
+        "not audited. `recovery_channel` (telegram or email) and `signin_alerts` decide "
+        "where your reset links and sign-in alerts go (ADR-0035): a channel must be "
+        "verified before it can be chosen, and every change is audited."
     ),
 )
 async def update_preferences(
-    payload: PreferencesRequest, principal: CurrentPrincipal, db: DbSession, settings: Config
+    payload: PreferencesRequest,
+    request: Request,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: Config,
 ) -> MeResponse:
+    admin = principal.admin
+    changes: dict[str, dict[str, object]] = {}
+    if payload.recovery_channel is not None and payload.recovery_channel != admin.recovery_channel:
+        ready = (
+            channels.email_ready(admin, settings)
+            if payload.recovery_channel == "email"
+            else channels.telegram_ready(admin, settings)
+        )
+        if not ready:
+            msg = f"Verify your {'email address' if payload.recovery_channel == 'email' else 'Telegram chat'} first."
+            raise ValidationFailed(
+                msg,
+                errors=[
+                    FieldError(field="recovery_channel", code="CHANNEL_NOT_VERIFIED", message=msg)
+                ],
+            )
+        changes["recovery_channel"] = {
+            "old": admin.recovery_channel,
+            "new": payload.recovery_channel,
+        }
+        admin.recovery_channel = payload.recovery_channel
+    if payload.signin_alerts is not None and payload.signin_alerts != admin.signin_alerts:
+        if payload.signin_alerts and channels.resolve(admin, settings) is None:
+            msg = "Verify an email address or a Telegram chat first: alerts need somewhere to go."
+            raise ValidationFailed(
+                msg,
+                errors=[FieldError(field="signin_alerts", code="NO_VERIFIED_CHANNEL", message=msg)],
+            )
+        changes["signin_alerts"] = {"old": admin.signin_alerts, "new": payload.signin_alerts}
+        admin.signin_alerts = payload.signin_alerts
+    if changes:
+        await audit.record(
+            db,
+            action=audit.Action.ACCOUNT_CHANNEL_CHANGED,
+            actor_admin_id=admin.id,
+            actor_ip_prefix=sessions.prefix_of(client_ip(request, settings)),
+            target_type="admin",
+            target_id=str(admin.id),
+            trace_id=getattr(request.state, "trace_id", None),
+            detail=changes,
+        )
     if payload.theme is not None:
         principal.admin.theme = payload.theme
     if payload.timezone is not None:
@@ -417,6 +549,7 @@ async def enroll(
         token=payload.token,
         password=payload.password,
         trace_id=getattr(request.state, "trace_id", None),
+        email_token=payload.email_token,
     )
     return EnrollResponse(
         secret=result.secret,
@@ -466,10 +599,32 @@ async def totp_confirm(
     "/totp/regenerate-codes",
     response_model=list[str],
     summary="Issue a fresh set of recovery codes, invalidating the old ones",
+    description=(
+        "Needs the current password and an authenticator code as well as the session "
+        "(ERRORS E100): each recovery code signs in without either, so a session alone -- an "
+        "unlocked browser, a hostile extension -- must not mint ten of them. A wrong pair is "
+        "403 STEP_UP_FAILED, naming neither, and counts toward the account lockout."
+    ),
 )
 async def regenerate_codes(
-    request: Request, principal: CurrentPrincipal, db: DbSession
+    payload: RegenerateCodesRequest,
+    request: Request,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: Config,
 ) -> list[str]:
+    trace_id = getattr(request.state, "trace_id", None)
+    await verify_step_up(
+        db,
+        settings,
+        admin=principal.admin,
+        session_id=principal.session.id,
+        password=payload.current_password,
+        code=payload.code,
+        purpose="regenerate_recovery_codes",
+        ip=client_ip(request, settings),
+        trace_id=trace_id,
+    )
     codes = await recovery.issue(db, principal.admin.id)
     await audit.record(
         db,
@@ -477,7 +632,8 @@ async def regenerate_codes(
         actor_admin_id=principal.admin.id,
         target_type="admin",
         target_id=str(principal.admin.id),
-        trace_id=getattr(request.state, "trace_id", None),
+        trace_id=trace_id,
+        detail={"step_up": True},
     )
     return codes
 
@@ -520,7 +676,7 @@ async def change_own_password(
 @router.post(
     "/reset/request",
     status_code=status.HTTP_202_ACCEPTED,
-    summary="Request a reset link over Telegram",
+    summary="Request a reset link, by Telegram or email as the account chose",
     description=(
         "**Always returns 202**, whether or not the account exists, has a verified "
         "chat, or delivery succeeded. Reporting any of those would be a reliable "
@@ -528,7 +684,11 @@ async def change_own_password(
     ),
 )
 async def reset_request(
-    payload: ResetRequest, request: Request, db: DbSession, settings: Config
+    payload: ResetRequest,
+    request: Request,
+    db: DbSession,
+    settings: Config,
+    background: BackgroundTasks,
 ) -> Response:
     await _enforce(
         db,
@@ -536,13 +696,18 @@ async def reset_request(
         limit=gcra.RESET_REQUEST_PER_IDENTIFIER,
         detail="Too many reset requests for this account.",
     )
-    await request_password_reset(
+    trace_id = getattr(request.state, "trace_id", None)
+    delivery = await request_password_reset(
         db,
         settings,
         email=payload.email,
         ip=client_ip(request, settings),
-        trace_id=getattr(request.state, "trace_id", None),
+        trace_id=trace_id,
     )
+    # After the response (ERRORS E93): a send that only happens for a real account with
+    # a verified channel must not make that account's answer slower than anyone else's.
+    if delivery is not None:
+        background.add_task(channels.deliver_reset, delivery, trace_id, settings)
     return Response(status_code=status.HTTP_202_ACCEPTED)
 
 
@@ -664,5 +829,60 @@ async def telegram_verify_confirm(
         admin=principal.admin,
         code=payload.code,
         trace_id=getattr(request.state, "trace_id", None),
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------------------------------
+# Email verification (ADR-0035)
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/email/verify/start",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Email yourself a link that confirms your address",
+    description=(
+        "Sends a single-use link, valid for 24 hours, to your account's address. Opening "
+        "the link shows a Confirm button; pressing it verifies the address, so a mail "
+        "scanner that prefetches links verifies nothing. 503 when email is not "
+        "configured on this server or the provider cannot be reached."
+    ),
+)
+async def email_verify_start(
+    request: Request, principal: CurrentPrincipal, db: DbSession, settings: Config
+) -> Response:
+    await _enforce(
+        db,
+        key=str(principal.admin.id),
+        limit=gcra.EMAIL_VERIFY_PER_ADMIN,
+        detail="Too many verification emails. Try again later.",
+    )
+    await channels.begin_email_verification(
+        db, settings, admin=principal.admin, trace_id=getattr(request.state, "trace_id", None)
+    )
+    return Response(status_code=status.HTTP_202_ACCEPTED)
+
+
+@router.post(
+    "/email/verify/confirm",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Confirm an address with the link that was sent to it",
+    description=(
+        "No session needed: the token is the proof. Single use; a token whose address is "
+        "no longer the account's is refused like an unknown one."
+    ),
+)
+async def email_verify_confirm(
+    payload: EmailVerifyConfirm, request: Request, db: DbSession, settings: Config
+) -> Response:
+    await _enforce(
+        db,
+        key=sessions.prefix_of(client_ip(request, settings)) or "unknown",
+        limit=gcra.EMAIL_CONFIRM_PER_PREFIX,
+        detail="Too many attempts from this network.",
+    )
+    await channels.confirm_email(
+        db, token=payload.token, trace_id=getattr(request.state, "trace_id", None)
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)

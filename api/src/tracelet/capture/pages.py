@@ -36,32 +36,46 @@ _BASE_HEADERS: Final[dict[str, str]] = {
     "X-Robots-Tag": "noindex, nofollow",
 }
 
+# ADR-0034: ask a Chromium browser for the model and the rest on the request that follows
+# (the page's POST /r). Never Critical-CH: it makes the browser repeat the navigation,
+# which would be a second capture of one visitor.
+ACCEPT_CH: Final = "Sec-CH-UA, Sec-CH-UA-Mobile, Sec-CH-UA-Platform, Sec-CH-UA-Model"
+
+# ADR-0034: how long the page waits for its report to land before it leaves, at most.
+HANDOFF_WAIT_MS: Final = 400
+
 
 def _csp(nonce: str) -> str:
-    # connect-src 'self' is the enrichment POST and nothing else; there is no
-    # third-party request anywhere on these pages (F2.AC12).
+    # connect-src 'self' is the page's POST /r (and its sendBeacon fallback) and nothing
+    # else; there is no third-party request anywhere on these pages (F2.AC12).
     return (
         "default-src 'none'; "
         f"script-src 'nonce-{nonce}'; "
         f"style-src 'nonce-{nonce}'; "
         "connect-src 'self'; "
         # data: for the empty icon the page declares, so no browser asks for /favicon.ico,
-        # which Firefox did on every visit and the CSP then reported (ERRORS E63). Nothing
-        # loads from any origin.
-        "img-src data:; "
+        # which Firefox did on every visit and the CSP then reported (ERRORS E63). 'self'
+        # for the no-script marker, the only image this page ever loads (ADR-0034).
+        "img-src 'self' data:; "
         "base-uri 'none'; "
         "form-action 'none'; "
         "frame-ancestors 'none'"
     )
 
 
-def render(template: str, *, status: int = 200, **context: Any) -> HTMLResponse:
+def render(
+    template: str, *, status: int = 200, extra_headers: dict[str, str] | None = None, **context: Any
+) -> HTMLResponse:
     csp_nonce = secrets.token_urlsafe(16)
     html = _env.get_template(template).render(csp_nonce=csp_nonce, **context)
     return HTMLResponse(
         html,
         status_code=status,
-        headers={**_BASE_HEADERS, "Content-Security-Policy": _csp(csp_nonce)},
+        headers={
+            **_BASE_HEADERS,
+            **(extra_headers or {}),
+            "Content-Security-Policy": _csp(csp_nonce),
+        },
     )
 
 
@@ -108,6 +122,7 @@ def capture_page(
     return render(
         "capture.html",
         status=status,
+        extra_headers={"Accept-CH": ACCEPT_CH} if enrich else None,
         destination=destination,
         destination_host=urlsplit(destination).hostname or destination,
         enrich=enrich,
@@ -118,11 +133,26 @@ def capture_page(
         ask=ask_location and enrich and nonce is not None,
         config={
             "dest": destination,
-            "nonce": nonce,
+            "token": nonce,
             "ms": interstitial_ms,
             "ask": ask_location and enrich and nonce is not None,
             "askMs": ASK_LOCATION_MS,
+            "waitMs": HANDOFF_WAIT_MS,
         },
+    )
+
+
+# A transparent 1x1 GIF: the answer to the no-script marker (ADR-0034), whatever happened.
+PIXEL_GIF: Final = bytes.fromhex(
+    "47494638396101000100800000000000ffffff21f90401000000002c00000000010001000002024401003b"
+)
+
+
+def marker_image() -> Response:
+    return Response(
+        PIXEL_GIF,
+        media_type="image/gif",
+        headers={**_BASE_HEADERS, "Content-Security-Policy": "default-src 'none'"},
     )
 
 

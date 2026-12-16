@@ -79,8 +79,9 @@ could not see it (docs/ERRORS.md E13).
 |---|---|
 | `admin_role` | `owner`, `analyst` |
 | `admin_status` | `pending_enrollment`, `active`, `disabled` |
-| `auth_challenge_kind` | `mfa`, `totp_confirm`, `chat_verify` — added in M1, see section 3.7 |
+| `auth_challenge_kind` | `mfa`, `totp_confirm`, `chat_verify` — added in M1, see section 3.7; `email_verify` since migration 0020 (ADR-0035) |
 | `visit_stage` | `server`, `enriched`, `server_only`, `rate_limited` |
+| `capture_mode` | `client_js`, `server_fallback`, `js_blocked` — migration 0019 (ADR-0034) |
 | `classification` | `human`, `bot`, `crawler`, `datacenter`, `spam`, `spoofed`, `unknown` |
 | `consent_state` | `granted`, `denied`, `unavailable`, `not_asked`, `blocked_by_webview` |
 | `connection_class` | `broadband`, `mobile`, `datacenter`, `vpn_suspected`, `tor`, `business`, `unknown` |
@@ -126,6 +127,16 @@ could not see it (docs/ERRORS.md E13).
 | `failed_login_count` | `integer` | |
 | `locked_until` | `timestamptz` NULL | |
 | `created_at`, `updated_at` | `timestamptz` | |
+
+**Added in migration 0020 (ADR-0035):**
+
+| Column | Type | Notes |
+|---|---|---|
+| `email_verified_at` | `timestamptz` NULL | Set only by a verification link sent to the address (an `email_verify` challenge), or by enrolling from an emailed invitation |
+| `email_bounced_at` | `timestamptz` NULL | The provider reported a hard bounce, an invalid address or a block. `CHECK bounced_is_not_verified`: never both |
+| `email_bounce_reason` | `text` NULL | The provider's status and reason, at most 300 characters |
+| `recovery_channel` | `text` | `telegram` (default) or `email` (`CHECK recovery_channel_known`): where reset links and sign-in alerts go; only a verified channel can be chosen |
+| `signin_alerts` | `boolean` | Default `false` |
 
 **Indexes:** `UNIQUE(email)`; partial index on `status` where `status='active'`.
 
@@ -193,7 +204,10 @@ would make a database leak considerably worse.
 
 `id bigserial` PK, `admin_id` FK, `token_hash bytea`, `expires_at`, `used_at NULL`,
 `created_by` FK, `created_at`.
-**TTL:** 24 hours.
+**TTL:** 24 hours. **One live link per admin** (ERRORS E98): issuing a link, and completing
+one, spends every other unused link for that admin. A link completes only for a
+`pending_enrollment` admin, or for an `active` one when the host issued it (`created_by`
+NULL: `tracelet admin reset-totp`, E17); never for a `disabled` one.
 
 **Invariant:** single-use and time-limited. **No default password exists anywhere in the
 system** — F8.AC15.
@@ -214,6 +228,9 @@ A separate table from enrolment rather than a `kind` column on one, because the 
 genuinely differ: 24 hours versus 30 minutes, an owner-issued invitation versus a
 self-service request, and a shared table would let an enrollment link reset an established
 account's password. Delivered over Telegram — F8.AC7, ADR-0008.
+
+**One live link per admin** (ERRORS E98): a request spends the earlier unused ones, and a
+completed reset spends the rest.
 
 Same peek-then-consume ordering as enrolment, and for a sharper reason: on a 30-minute
 token, a rejected password used to mean requesting another link and waiting for it.
@@ -271,7 +288,7 @@ for `rate_limit_buckets`.
 | Column | Type | Notes |
 |---|---|---|
 | `id` | `bigserial` PK | |
-| `kind` | `auth_challenge_kind` | `mfa`, `totp_confirm`, `chat_verify` |
+| `kind` | `auth_challenge_kind` | `mfa`, `totp_confirm`, `chat_verify`, `email_verify` (payload `{email}`: the address the link was sent to; a link is refused once the account's address differs; 24 hours, or the invitation's lifetime) |
 | `admin_id` | `uuid` FK cascade | |
 | `token_hash` | `bytea` | SHA-256 of a 256-bit token. For `chat_verify` the "token" is the admin id, because the secret is the six-digit code in `payload` |
 | `payload` | `jsonb` | Kind-specific extras: the proposed `chat_id` and the numeric code for `chat_verify`. Never a credential that must survive a leak |
@@ -298,6 +315,28 @@ codes), `chat_verify` 10 minutes.
 One table with a `kind` discriminator rather than three, because all three have the same
 shape and lifecycle. The enrolment and reset tokens stay separate (sections 3.3, 3.4)
 because *their* lifetimes and delivery paths genuinely differ.
+
+### 3.8 `email_messages` -- added in migration 0020 (ADR-0035)
+
+One row per message sent by email, for the delivery check. Never a body, never a token.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | `bigint` identity PK | |
+| `admin_id` | `uuid` NULL | FK `admins` ON DELETE SET NULL |
+| `purpose` | `text` | `verify`, `invite`, `reset`, `signin_alert`, `test` (CHECK) |
+| `recipient` | `citext` | |
+| `provider` | `text` | `brevo` or `file` (development) |
+| `provider_message_id` | `text` NULL | Brevo's `messageId` |
+| `status` | `text` | `sent`, `delivered`, `deferred`, `bounced`, `blocked`, `invalid`, `failed`, `unknown` (CHECK) |
+| `detail` | `text` NULL | The failure, or the provider's reason |
+| `sent_at`, `checked_at` | `timestamptz` | |
+
+**Indexes:** partial `(sent_at)` where `status IN ('sent','deferred')` -- the delivery check's
+queue; `(admin_id, sent_at)`. **Lifecycle:** the `email_status` job asks Brevo about messages
+younger than 48 hours that are not final, at most every 10 minutes each; an undeliverable one
+sets the admin's `email_bounced_at` and clears `email_verified_at`; rows past 30 days are
+deleted by the same job.
 
 ---
 
@@ -427,6 +466,15 @@ smallint CHECK 0..100`, `agreement_score numeric(4,3)`, `conflict_score numeric(
 `honeypot_tripped boolean`, `header_order_hash bytea` (**always `NULL` — see below**),
 `http_version text`, `tls_version text NULL`, `classifier_version text`,
 `request_headers jsonb NULL` (**added in M2**, see below),
+`server_hints jsonb NULL` and `capture_mode capture_mode NULL` (**added in migration 0019**,
+ADR-0034): what the request itself said about the device -- in-app-browser tokens, a WebView's
+model, `Accept-Language`, Client Hints (and the follow-up POST's, under `ch_followup`), and from a
+verified Cloudflare edge `cf-timezone`, `cf-ipcity`, `cf-region`, `cf-region-code` (never
+coordinates) -- each value with its source under `sources`; and how the visit was enriched.
+`CHECK capture_mode_matches_stage`: `client_js` only with `enriched`, `server_fallback` and
+`js_blocked` only with `server_only`; `NULL` legal for any stage. Hints never fill a client column
+and are never read by the classifier or the inference engine. Existing finalised visits were
+backfilled from their stage.
 `client_probes jsonb NULL` (**added in M4**, migration 0006: the capture page's headless
 probes as reported — `webdriver`, `chromeObject`, `pluginCount`, `mimeTypeCount`,
 `fontCount`, `outerWidth`, `permissionsAnomaly`, `cdpArtefacts`; an unreported probe is
@@ -439,6 +487,12 @@ the address came from the development tunnel's `CF-Connecting-IP` (ADR-0025), so
 provenance is visible. M3 adds `inference.source_absent` — one per source that
 produced no candidate, with `{source, status, latency_ms, reason}`, where `status` is
 `empty`, `disabled`, `timeout`, `unavailable` or `error` — and `inference.engine_error`.
+Since engine m3.5 an `empty` source names its reason, with what it saw beside it (never an
+address or a coordinate): S1 `no_shared_location`; S6 `no_ptr_record`, or
+`no_place_code_in_name` with the masked `ptr`; S7 `no_organisation_name`, or
+`no_place_in_name` with the operator's `org`; S8 `no_cloudflare_edge`, `edge_not_in_table`
+with `colo`, or `edge_outside_visitor_country` with `colo`, `edge_country` and
+`visitor_country` (ADR-0040); S11 `no_browser_time_zone`.
 `inference.street_address_absent` records why a consented visit has no street address
 (`disabled`, `circuit_open`, `rate_budget_spent`, `request_failed:*`, `no_address_known`).
 Together with `visit_candidates` they make every source visible for every visit
@@ -946,6 +1000,10 @@ admins `ON DELETE SET NULL`.
    file (copied into the new volume), its size and SHA-256, and the restored database's counts
    taken before anything is written; `finished_at` is the adoption time. Every other `ok` row
    whose file stayed on the old volume becomes `pruned`. One `backup.adopted` audit row.
+6. **After `tl reset`** (ADR-0039, F12.AC15) `backups` and `restore_checks` are empty and the
+   backup volume holds no file: every dump held the erased data. The final backup sits outside
+   the volume and has no row. The new `audit_log` begins with one `system.data_reset` row
+   (`detail`: the final backup's file name and the rows erased per table).
 
 ## 9. Derived and cached data
 
@@ -1172,10 +1230,15 @@ the counts.
 |---|---|---|
 | `tracelet_app` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` on data tables; **`INSERT` and `SELECT` only on `audit_log`**, and since M8 on `accuracy_runs` | Makes the audit log append-only at the engine level, not by convention — NFR5.AC5 |
 | `tracelet_maint` | Additionally `DELETE` on `audit_log`; `VACUUM`; **`CREATEDB`** (M7, for the scratch database `tracelet_verify`, made from the template `tracelet_verify_template` -- ADR-0022); used by purge, backup and restore-verify, through `TRACELET_MAINT_DATABASE_URL` | Separates routine traffic from destructive maintenance |
-| `tracelet_migrate` | DDL | Used only by Alembic, never by the running application |
+| `tracelet_migrate` | DDL | Used only by Alembic, never by the running application; since ERRORS E104 the running api is not even given its credentials (`cli` runs Alembic) |
 
 A SQL-injection foothold in the application path therefore cannot erase the evidence of
 itself.
+
+**No predefined roles.** `tracelet_app` is not a member of `pg_read_all_stats` or any other
+predefined role: nothing reads `pg_stat_*`, and that one reads every session's current query
+(ERRORS E105). `db/init/03-least-privilege.sh` revokes it from a cluster initialised before;
+an integration test asks the app role itself.
 
 **How the grant is actually arrived at.** `ALTER DEFAULT PRIVILEGES` grants all four verbs
 on every table Alembic creates, so `audit_log` **revokes** `UPDATE` and `DELETE` from

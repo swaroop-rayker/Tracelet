@@ -94,7 +94,10 @@ jobs:
   # equivalent of the local `db` service, so there is exactly one code path.
   integration:
     name: "6 · pytest integration (real PostgreSQL + PostGIS)"
-    runs-on: ubuntu-latest
+    # Pinned (ERRORS E108): the backup tests need the PostgreSQL 16 client, which is
+    # Ubuntu 24.04's default. ubuntu-latest became 26.04, whose client is 18 and which
+    # has no postgresql-client-16 package.
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: api
@@ -152,7 +155,7 @@ jobs:
             ALTER DEFAULT PRIVILEGES FOR ROLE tracelet_migrate IN SCHEMA public
               GRANT USAGE, SELECT ON SEQUENCES TO tracelet_app, tracelet_maint;
             GRANT SELECT ON TABLE public.spatial_ref_sys TO tracelet_app, tracelet_maint;
-            GRANT pg_read_all_stats TO tracelet_app;
+            -- No pg_read_all_stats: db/init no longer grants it (ERRORS E105).
           SQL
           # db/init/02-restore-check.sh: the restore check's scratch database (ADR-0022).
           psql -h localhost -U tracelet -d tracelet -v ON_ERROR_STOP=1 <<'SQL'

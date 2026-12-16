@@ -46,11 +46,16 @@ x-api: &api
   environment:
     # Set here so the value is correct inside the compose network regardless
     # of what .env says for host-side tooling.
-    TRACELET_DATABASE_URL: postgresql+asyncpg://tracelet_app:${TRACELET_DB_APP_PASSWORD}@db:5432/${POSTGRES_DB:-tracelet}
+    TRACELET_DATABASE_URL: &app_url postgresql+asyncpg://tracelet_app:${TRACELET_DB_APP_PASSWORD}@db:5432/${POSTGRES_DB:-tracelet}
     TRACELET_MIGRATE_DATABASE_URL: postgresql+psycopg://tracelet_migrate:${TRACELET_DB_MIGRATE_PASSWORD}@db:5432/${POSTGRES_DB:-tracelet}
     # Purges, backups and the restore check (ADR-0022): the only role that may
     # delete audit rows or create the scratch database.
-    TRACELET_MAINT_DATABASE_URL: postgresql+asyncpg://tracelet_maint:${TRACELET_DB_MAINT_PASSWORD}@db:5432/${POSTGRES_DB:-tracelet}
+    TRACELET_MAINT_DATABASE_URL: &maint_url postgresql+asyncpg://tracelet_maint:${TRACELET_DB_MAINT_PASSWORD}@db:5432/${POSTGRES_DB:-tracelet}
+  # No capability a Python web server needs (it runs as uid 10001), no privilege gain
+  # through a setuid binary, and a bound on processes (ERRORS E104).
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 256
   depends_on:
     db:
       condition: service_healthy
@@ -110,6 +115,11 @@ services:
     volumes:
       - db_data:/var/lib/postgresql/data
       - ./db/init:/docker-entrypoint-initdb.d:ro
+    # Docker's default capabilities stay: the entrypoint chowns the data directory and drops
+    # to `postgres`. No privilege gain through a setuid binary; a bound on processes, well
+    # above 24 connections plus background workers (ERRORS E104).
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
     healthcheck:
       # Over TCP: db/init's temporary first-boot server listens only on the socket, and a
       # socket check would call it healthy before it is stopped (docs/ERRORS.md E83).
@@ -122,6 +132,18 @@ services:
   api:
     <<: *api
     restart: unless-stopped
+    # The long-running server gets only the credentials it uses (ERRORS E104). The anchor's
+    # env_file hands it all of .env, so the rest are blanked here: the PostgreSQL superuser's
+    # password, the raw role passwords (compose builds the URLs from them), and the migrate
+    # role, whose owner-level DDL only `cli` needs -- Alembic runs there (`tl migrate`).
+    environment:
+      TRACELET_DATABASE_URL: *app_url
+      TRACELET_MAINT_DATABASE_URL: *maint_url
+      POSTGRES_PASSWORD: ""
+      TRACELET_DB_APP_PASSWORD: ""
+      TRACELET_DB_MAINT_PASSWORD: ""
+      TRACELET_DB_MIGRATE_PASSWORD: ""
+      TRACELET_MIGRATE_DATABASE_URL: ""
     # No published ports. Caddy is the only ingress.
     expose:
       - "8000"
@@ -160,8 +182,21 @@ services:
     logging: *logging
     environment:
       TRACELET_SITE_ADDRESS: ${TRACELET_SITE_ADDRESS:-localhost}
+      # ADR-0033: `cloudflare` adds the link host (capture only) and the dashboard host,
+      # both with the Origin CA certificate below. `direct` (the default) adds nothing.
+      TRACELET_EDGE_PROFILE: ${TRACELET_EDGE_PROFILE:-direct}
+      TRACELET_LINK_HOST: ${TRACELET_LINK_HOST:-}
+      TRACELET_DASHBOARD_HOST: ${TRACELET_DASHBOARD_HOST:-}
       # The api's fixed address on the default network (below): no DNS on the redirect path.
       TRACELET_API_UPSTREAM: 172.31.253.10:8000
+    # Caddy's image runs as root. It keeps two capabilities: binding 80 and 443, and reading
+    # the Origin CA key, which belongs to the deploy user (mode 0600) -- nothing else
+    # (ERRORS E104). Port 80 stays published for the `direct` profile's redirect; under
+    # `cloudflare` the GCP firewall closes it (ADR-0038).
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE, DAC_READ_SEARCH]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
     depends_on:
       api:
         condition: service_started
@@ -174,6 +209,11 @@ services:
       - caddy_config:/config
       # The api's redirect pages, for when it cannot answer (ADR-0029). Read-only.
       - fallback:/srv/fallback:ro
+      # The Cloudflare Origin CA certificate and key for the edge profile `cloudflare`
+      # (ADR-0033): origin.pem and origin.key, the key 0600. Never in the image, the
+      # repository or a backup. `tl` creates the directory empty, so the default profile
+      # needs nothing in it.
+      - ./secrets/cf-origin:/etc/caddy/origin:ro
     # `tunnel` carries nothing unless the development tunnel below is started (ADR-0025).
     networks: [default, tunnel]
     healthcheck:
@@ -240,6 +280,10 @@ services:
       - ./api:/app:rw
       # Integration tests exercise the real envelope, not a test double.
       - ./secrets/ip_key:/run/secrets/ip_key:ro
+      # The edge configuration, read by tests/unit/test_caddyfile.py (ADR-0033): its
+      # Cloudflare ranges must equal net.py's. In CI the whole checkout is present.
+      - ./Caddyfile:/repo/Caddyfile:ro
+      - ./caddy:/repo/caddy:ro
     command: ["true"]
 
   # Live check (M9): security headers and CSP against a deployed URL in three browser

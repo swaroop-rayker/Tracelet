@@ -38,7 +38,7 @@ from tracelet.inference.geodb import readers as geodb_readers
 from tracelet.inference.router import router as inference_router
 from tracelet.lifecycle.router import router as lifecycle_router
 from tracelet.logging import configure_logging
-from tracelet.middleware import AccessLogMiddleware, TraceIdMiddleware
+from tracelet.middleware import AccessLogMiddleware, HostGateMiddleware, TraceIdMiddleware
 from tracelet.notify.router import router as notifications_router
 from tracelet.worker.scheduler import Scheduler
 from tracelet.workflow.router import router as workflow_router
@@ -80,7 +80,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # absorption, and keeps the B4 browser-trust problem (ADR-0012, RISKS
         # R10). Worth seeing in the log at every boot rather than forgetting.
         edge="cloudflare" if settings.behind_cloudflare else "origin-only",
+        # ADR-0033: share URLs and message links, when they differ from site_address.
+        link_host=settings.link_host,
+        dashboard_host=settings.dashboard_host,
+        email=settings.email_provider if settings.email_enabled else "unavailable",
     )
+    if settings.is_production:
+        for warning in settings.production_warnings():
+            log.warning("config_warning", detail=warning)
     if settings.dev_trusted_tunnel is not None:
         # ADR-0025: development only (Settings refuse it elsewhere), never silent.
         log.warning(
@@ -175,6 +182,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # error handlers, and can commit before the response is returned.
     app.add_middleware(DatabaseSessionMiddleware)
     app.add_middleware(AccessLogMiddleware)
+    # ADR-0033: the link host reaches the capture surface only. Inside the trace id, so a
+    # refusal is logged with one, and outside the database session, so it costs none.
+    app.add_middleware(HostGateMiddleware, link_host=resolved.link_host)
     app.add_middleware(TraceIdMiddleware)
 
     install_error_handlers(app)

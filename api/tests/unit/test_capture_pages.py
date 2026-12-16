@@ -53,18 +53,26 @@ def test_the_page_carries_a_noscript_refresh_to_the_destination() -> None:
     assert "example.com/landing" in body
 
 
-def test_the_continue_link_is_a_real_href() -> None:
-    """Clickable with scripting off, and the one control a person can always use."""
-    body = _body(_page())
-    assert re.search(r'<a class="go" href="https://example\.com/landing\?ref=bio', body)
-    assert "Continue now" in body
+def _visible(body: str) -> str:
+    """What a person sees: the <main> element without the off-screen honeypot and marker."""
+    main = body.split("<main>", 1)[1].split("</main>", 1)[0]
+    main = re.sub(r'<div class="hp".*?</div>', "", main, flags=re.S)
+    main = re.sub(r"<noscript>.*?</noscript>", "", main, flags=re.S)
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", main)).strip()
 
 
-def test_the_notice_names_the_destination_and_links_the_privacy_page() -> None:
-    """RW-4: one visible line, a privacy link, a Continue control."""
+def test_a_link_that_does_not_ask_shows_only_a_privacy_link() -> None:
+    """RW-4 as amended by SPEC section 11 row 49: a blank page, one small privacy link."""
     body = _body(_page())
-    assert "example.com" in body
-    assert 'href="/privacy"' in body
+    assert _visible(body) == "privacy"
+    assert '<a class="pv" href="/privacy">privacy</a>' in body
+    assert "Continue now" not in body
+    assert "Taking you to" not in body
+
+
+def test_the_tab_title_is_the_destination_host() -> None:
+    """An in-app browser shows the title in its header bar: no "Redirecting..." there."""
+    assert "<title>example.com</title>" in _body(_page())
 
 
 # ---------------------------------------------------------------------------
@@ -105,22 +113,69 @@ def test_the_csp_permits_nothing_from_another_origin() -> None:
 
 def test_the_page_references_no_external_resource() -> None:
     body = _body(_page())
-    for tag in ("<img ", "<iframe", 'src="http'):
+    for tag in ("<iframe", 'src="http', "src='http", 'src="//'):
         assert tag not in body
     # The one <link> is the empty inline icon (E63): it loads nothing from anywhere.
     assert re.findall(r"<link [^>]*>", body) == ['<link rel="icon" href="data:,">']
+    # The one image is the no-script marker (ADR-0034), same origin, inside <noscript>.
+    images = re.findall(r"<img [^>]*>", body)
+    assert len(images) == 1
+    assert 'src="/r?id=' + "N" * 48 + '&amp;js=0"' in images[0]
+    assert re.search(r"<noscript><img [^>]*></noscript>", body)
 
 
-def test_enrichment_is_a_json_post_not_a_pixel() -> None:
-    """B6 fix 4: filter lists target pixel-shaped GETs and beacons; a same-origin JSON
-    POST is neither."""
+def test_the_report_is_a_json_post_to_r_with_sendbeacon_only_as_its_fallback() -> None:
+    """B6 fix 4 and ADR-0034: a same-origin JSON POST to /r, kept alive across the
+    navigation; ``sendBeacon`` only where ``fetch`` throws or rejects."""
     body = _body(_page())
-    assert 'fetch("/api/v1/s/"' in body
+    assert 'fetch("/r", {' in body
+    assert "keepalive: true" in body
     assert 'method: "POST"' in body
     assert '"Content-Type": "application/json"' in body
-    # Call shapes, not bare words: the script's comments explain why it avoids them.
-    for shape in ("new Image(", ".sendBeacon(", "<img"):
-        assert shape not in body
+    assert 'navigator.sendBeacon("/r", new Blob([body], { type: "application/json" }))' in body
+    # The fallback is reached only from fetch's rejection and its synchronous throw.
+    assert body.count("deferSend(body)") == 3  # the definition and its two calls
+    assert "function () { return deferSend(body); }" in body
+    assert "return Promise.resolve(deferSend(body));" in body
+    assert "new Image(" not in body
+    # The legacy path is no longer what a page uses.
+    assert "/api/v1/s/" not in body
+
+
+def test_the_page_waits_for_its_report_at_most_400_ms_then_leaves() -> None:
+    """ADR-0034: WKWebView cancels an in-flight request on navigation, so the page races
+    its POST against a 400 ms pause before ``location.replace`` -- and the hard timer at
+    ``interstitial_ms`` still fires whatever happens (F2.AC5)."""
+    body = _body(_page())
+    assert 'Promise.race([send(lastGeo || { state: "timeout" }), pause]).then(leave, leave)' in body
+    assert "setTimeout(leave, leaveAt);" in body
+    assert "window.location.replace(cfg.dest)" in body
+    assert _config(_page())["waitMs"] == 400
+
+
+def test_continue_without_sharing_sends_then_waits_before_leaving() -> None:
+    body = _body(_page(ask_location=True))
+    assert '<a class="go" id="skip" href="https://example.com/landing?ref=bio"' in body
+    assert 'goNow("skip", { state: "denied" });' in body
+    assert "event.preventDefault();" in body
+
+
+def test_nothing_shipped_reads_like_a_content_blocker_keyword() -> None:
+    """B6: explanations live in Jinja comments, stripped by the server. What ships may name
+    the browser APIs ``sendBeacon`` and ``devicePixelRatio``, and nothing else from the list."""
+    body = _body(_page()).replace("sendBeacon", "").replace("devicePixelRatio", "")
+    for word in ("track", "collect", "analytics", "pixel", "beacon", "telemetry"):
+        assert word not in body.lower(), word
+
+
+def test_the_page_asks_for_client_hints_but_never_critically() -> None:
+    """ADR-0034: the model arrives on the POST that follows; Critical-CH would make the
+    browser repeat the navigation, which would be a second capture."""
+    response = _page()
+    assert response.headers["accept-ch"] == (
+        "Sec-CH-UA, Sec-CH-UA-Mobile, Sec-CH-UA-Platform, Sec-CH-UA-Model"
+    )
+    assert "critical-ch" not in response.headers
 
 
 # ---------------------------------------------------------------------------
@@ -147,22 +202,25 @@ def test_a_destination_cannot_break_out_of_an_attribute() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_the_enrichment_config_carries_the_nonce_and_the_timer() -> None:
+def test_the_enrichment_config_carries_the_token_and_the_timer() -> None:
     body = _body(_page(interstitial_ms=900))
     assert '"ms": 900' in body
-    assert '"nonce": "' + "N" * 48 + '"' in body
+    assert '"token": "' + "N" * 48 + '"' in body
 
 
 def test_the_honeypot_is_present_and_hidden_from_people() -> None:
     body = _body(_page())
     assert 'class="hp" aria-hidden="true"' in body
-    assert "/api/v1/hp/" + "N" * 48 in body
+    # Under /r since ADR-0034, so the link host serves it.
+    assert 'href="/r/h/' + "N" * 48 + '"' in body
     assert 'tabindex="-1"' in body
 
 
-def test_without_a_nonce_there_is_no_honeypot() -> None:
-    """A honeypot link with no token would be a dead end that marks nothing."""
-    assert "/api/v1/hp/" not in _body(_page(nonce=None))
+def test_without_a_nonce_there_is_no_honeypot_and_no_marker() -> None:
+    """A honeypot link or a marker with no token would be a dead end that marks nothing."""
+    body = _body(_page(nonce=None))
+    assert "/r/h/" not in body
+    assert "<img" not in body
 
 
 def test_the_fallback_page_redirects_immediately_and_runs_no_script() -> None:
@@ -180,17 +238,17 @@ def test_the_fallback_page_redirects_immediately_and_runs_no_script() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_an_android_webview_gets_an_intent_handoff() -> None:
-    body = _body(_page(webview_host="instagram", os_family="Android"))
+def test_an_android_webview_gets_an_intent_handoff_when_asking() -> None:
+    body = _body(_page(webview_host="instagram", os_family="Android", ask_location=True))
     assert "intent://example.com/landing" in body
     assert "package=com.android.chrome" in body
     # The fallback URL keeps the link working on a device with no Chrome.
     assert "S.browser_fallback_url=https%3A%2F%2Fexample.com" in body
 
 
-def test_an_ios_webview_gets_a_copy_control_instead() -> None:
+def test_an_ios_webview_gets_a_copy_control_instead_when_asking() -> None:
     """iOS has no reliable intent equivalent."""
-    body = _body(_page(webview_host="instagram", os_family="iOS"))
+    body = _body(_page(webview_host="instagram", os_family="iOS", ask_location=True))
     assert 'id="copy"' in body
     assert "intent://" not in body
 
@@ -199,7 +257,15 @@ def test_an_ios_webview_gets_a_copy_control_instead() -> None:
     ("webview", "os_family"), [(None, "Android"), (None, "iOS"), ("instagram", "Windows")]
 )
 def test_no_affordance_outside_a_mobile_webview(webview: str | None, os_family: str) -> None:
-    body = _body(_page(webview_host=webview, os_family=os_family))
+    body = _body(_page(webview_host=webview, os_family=os_family, ask_location=True))
+    assert "intent://" not in body
+    assert 'id="copy"' not in body
+
+
+@pytest.mark.parametrize("os_family", ["Android", "iOS"])
+def test_no_affordance_when_the_link_does_not_ask(os_family: str) -> None:
+    """Row 49: a link without a location request shows nothing but the privacy link."""
+    body = _body(_page(webview_host="instagram", os_family=os_family))
     assert "intent://" not in body
     assert 'id="copy"' not in body
 
@@ -280,10 +346,10 @@ def test_a_link_that_asks_still_works_without_javascript() -> None:
     assert "Continue without sharing</a>" in body
 
 
-def test_a_link_that_does_not_ask_is_unchanged() -> None:
+def test_a_link_that_does_not_ask_shows_no_text() -> None:
     body = _body(_page())
     assert "would like your location" not in body
-    assert "Continue now" in body
+    assert _visible(body) == "privacy"
     assert _config(_page())["ask"] is False
 
 
@@ -297,7 +363,8 @@ def test_the_page_declares_an_empty_icon_so_no_favicon_is_fetched() -> None:
     """ERRORS E63: Firefox requested /favicon.ico on every visit and the CSP refused it."""
     response = _page()
     assert '<link rel="icon" href="data:,">' in _body(response)
-    assert "img-src data:;" in response.headers["content-security-policy"]
+    # 'self' only for the no-script marker (ADR-0034); still no other origin.
+    assert "img-src 'self' data:;" in response.headers["content-security-policy"]
 
 
 def test_every_server_rendered_page_declares_the_empty_icon() -> None:
