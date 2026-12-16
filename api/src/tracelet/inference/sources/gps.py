@@ -11,14 +11,14 @@ candidate is a bare point, which carries weight in no vote.
 from __future__ import annotations
 
 from tracelet.inference.config import InferenceConfig
-from tracelet.inference.sources import SourceInput
+from tracelet.inference.sources import SourceEmpty, SourceInput
 from tracelet.inference.types import Candidate, GeoLevel, InferenceSource
 
 
 async def produce(inp: SourceInput, config: InferenceConfig) -> list[Candidate]:
     gps = inp.gps
     if gps is None:
-        return []
+        raise SourceEmpty("no_shared_location")
     evidence: dict[str, object] = {"accuracy_m": gps.accuracy_m}
     confidence = 1.0
     if gps.accuracy_m is None or gps.accuracy_m > config.gps_max_accuracy_m:

@@ -481,6 +481,12 @@ the address came from the development tunnel's `CF-Connecting-IP` (ADR-0025), so
 provenance is visible. M3 adds `inference.source_absent` — one per source that
 produced no candidate, with `{source, status, latency_ms, reason}`, where `status` is
 `empty`, `disabled`, `timeout`, `unavailable` or `error` — and `inference.engine_error`.
+Since engine m3.5 an `empty` source names its reason, with what it saw beside it (never an
+address or a coordinate): S1 `no_shared_location`; S6 `no_ptr_record`, or
+`no_place_code_in_name` with the masked `ptr`; S7 `no_organisation_name`, or
+`no_place_in_name` with the operator's `org`; S8 `no_cloudflare_edge`, `edge_not_in_table`
+with `colo`, or `edge_outside_visitor_country` with `colo`, `edge_country` and
+`visitor_country` (ADR-0040); S11 `no_browser_time_zone`.
 `inference.street_address_absent` records why a consented visit has no street address
 (`disabled`, `circuit_open`, `rate_budget_spent`, `request_failed:*`, `no_address_known`).
 Together with `visit_candidates` they make every source visible for every visit

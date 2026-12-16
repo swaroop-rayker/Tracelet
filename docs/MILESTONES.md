@@ -1316,6 +1316,8 @@ account channel with verified addresses; automated traffic in its own section of
 - [x] S8 stands down when routed abroad (ADR-0040, engine m3.5; SPEC §11 row 48)
 - [x] Link dialog: the three alert priorities and the alert time zone show their labels
 - [x] A clean redirect: a blank page and a small privacy link unless the link asks (row 49)
+- [x] Derivation: a source with nothing to propose says why (edge abroad, no place in the
+      operator's name, no PTR or no place code in it)
 - [ ] The real edge: M9.1's checklist, and the enriched share on Indian mobile data (R30)
 - [ ] The security audit the owner asked for, before launch
 

@@ -378,7 +378,25 @@ function Detail({
                 {
                   key: 'reason',
                   header: 'Reason',
-                  render: (s) => text((s.detail as Record<string, unknown> | null)?.reason),
+                  render: (s) => {
+                    const detail = (s.detail as Record<string, unknown> | null) ?? {};
+                    const reason = detail.reason;
+                    // What the source saw beside its reason: an edge and the two
+                    // countries, an operator's name, a masked PTR.
+                    const extra = Object.fromEntries(
+                      Object.entries(detail).filter(
+                        ([k]) => !['source', 'status', 'reason', 'latency_ms'].includes(k),
+                      ),
+                    );
+                    return (
+                      <>
+                        {typeof reason === 'string' ? label(reason) : '—'}
+                        {Object.keys(extra).length > 0 && (
+                          <span className="t-mono"> {evidence(extra)}</span>
+                        )}
+                      </>
+                    );
+                  },
                 },
               ]}
             />

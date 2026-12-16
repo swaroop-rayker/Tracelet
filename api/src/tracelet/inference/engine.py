@@ -40,6 +40,7 @@ from tracelet.inference.models import VisitCandidate
 from tracelet.inference.sources import (
     Gps,
     IPAddress,
+    SourceEmpty,
     SourceInput,
     SourceUnavailable,
     asn_org,
@@ -169,6 +170,10 @@ async def _timed(
         found = await asyncio.wait_for(work(), timeout=timeout_ms / 1000)
     except TimeoutError:
         return [], SourceOutcome(source, "timeout", _ms(started))
+    except SourceEmpty as exc:
+        return [], SourceOutcome(
+            source, "empty", _ms(started), {"reason": exc.reason, **exc.detail}
+        )
     except SourceUnavailable as exc:
         return [], SourceOutcome(source, "unavailable", _ms(started), {"reason": exc.reason})
     except Exception as exc:  # noqa: BLE001 - one source failing must not fail the visit (F4.AC18)
@@ -241,7 +246,12 @@ async def infer_visit(
                 for c in rdns.produce(ptr, toolkit.lexicon)
             ]
             candidates.extend(found)
-            detail = {} if ptr else {"reason": "no_ptr_record"}
+            detail: dict[str, object] = {}
+            if not ptr:
+                detail = {"reason": "no_ptr_record"}
+            elif not found:
+                # The masked name, as the candidate evidence shows it (F12.AC13).
+                detail = {"reason": "no_place_code_in_name", "ptr": rdns.mask_ptr(ptr)}
             outcomes.append(
                 SourceOutcome(
                     InferenceSource.RDNS, "ok" if found else "empty", _ms(started), detail

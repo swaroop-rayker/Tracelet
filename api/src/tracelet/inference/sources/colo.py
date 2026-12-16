@@ -25,7 +25,7 @@ from functools import cache
 from importlib import resources
 from typing import Any
 
-from tracelet.inference.sources import SourceInput
+from tracelet.inference.sources import SourceEmpty, SourceInput
 from tracelet.inference.types import Candidate, GeoLevel, InferenceSource
 
 
@@ -50,13 +50,18 @@ def routed_abroad(edge_country: str, visitor_country: str | None) -> bool:
 
 async def produce(inp: SourceInput) -> list[Candidate]:
     if not inp.cf_colo:
-        return []
+        raise SourceEmpty("no_cloudflare_edge")
     code = inp.cf_colo.strip().upper()
     entry = colos().get(code)
     if entry is None:
-        return []
+        raise SourceEmpty("edge_not_in_table", colo=code)
     if routed_abroad(entry["country"], inp.cf_country):
-        return []
+        raise SourceEmpty(
+            "edge_outside_visitor_country",
+            colo=code,
+            edge_country=str(entry["country"]),
+            visitor_country=str(inp.cf_country).strip().upper(),
+        )
     return [
         Candidate(
             source=InferenceSource.CF_COLO,
