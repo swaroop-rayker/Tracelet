@@ -36,6 +36,7 @@ from tracelet.auth.service import (
     confirm_password_reset,
     confirm_totp,
     request_password_reset,
+    verify_step_up,
 )
 from tracelet.auth.types import AdminEmail
 from tracelet.errors import FieldError, NotFound, RateLimited, ValidationFailed
@@ -140,6 +141,13 @@ class EnrollResponse(BaseModel):
     recovery_codes: list[str]
     hint: str
     confirm_token: str
+
+
+class RegenerateCodesRequest(BaseModel):
+    """Both factors again (ERRORS E100): a session alone does not mint recovery codes."""
+
+    current_password: str = Field(min_length=1, max_length=512)
+    code: str = Field(min_length=6, max_length=10)
 
 
 class TotpConfirmRequest(BaseModel):
@@ -591,10 +599,32 @@ async def totp_confirm(
     "/totp/regenerate-codes",
     response_model=list[str],
     summary="Issue a fresh set of recovery codes, invalidating the old ones",
+    description=(
+        "Needs the current password and an authenticator code as well as the session "
+        "(ERRORS E100): each recovery code signs in without either, so a session alone -- an "
+        "unlocked browser, a hostile extension -- must not mint ten of them. A wrong pair is "
+        "403 STEP_UP_FAILED, naming neither, and counts toward the account lockout."
+    ),
 )
 async def regenerate_codes(
-    request: Request, principal: CurrentPrincipal, db: DbSession
+    payload: RegenerateCodesRequest,
+    request: Request,
+    principal: CurrentPrincipal,
+    db: DbSession,
+    settings: Config,
 ) -> list[str]:
+    trace_id = getattr(request.state, "trace_id", None)
+    await verify_step_up(
+        db,
+        settings,
+        admin=principal.admin,
+        session_id=principal.session.id,
+        password=payload.current_password,
+        code=payload.code,
+        purpose="regenerate_recovery_codes",
+        ip=client_ip(request, settings),
+        trace_id=trace_id,
+    )
     codes = await recovery.issue(db, principal.admin.id)
     await audit.record(
         db,
@@ -602,7 +632,8 @@ async def regenerate_codes(
         actor_admin_id=principal.admin.id,
         target_type="admin",
         target_id=str(principal.admin.id),
-        trace_id=getattr(request.state, "trace_id", None),
+        trace_id=trace_id,
+        detail={"step_up": True},
     )
     return codes
 

@@ -35,7 +35,7 @@ import {
   Switch,
   toast,
 } from '@/components/ui';
-import { ConfirmDialog, ShownOnceDialog } from '@/pages/settings/dialogs';
+import { ShownOnceDialog } from '@/pages/settings/dialogs';
 import { useSession } from '@/session';
 
 const CODE_COUNT = 10;
@@ -238,8 +238,6 @@ function TwoFactorRow(): React.JSX.Element {
 function RecoveryCodesRow(): React.JSX.Element {
   const { me, onRefresh } = useSession();
   const [confirming, setConfirming] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ApiError | null>(null);
   const [fresh, setFresh] = useState<readonly string[] | null>(null);
   const left = me.recovery_codes_remaining;
 
@@ -267,7 +265,6 @@ function RecoveryCodesRow(): React.JSX.Element {
         <Button
           variant="danger"
           onClick={() => {
-            setError(null);
             setConfirming(true);
           }}
         >
@@ -275,34 +272,18 @@ function RecoveryCodesRow(): React.JSX.Element {
         </Button>
       </SettingRow>
 
-      <ConfirmDialog
+      <RegenerateDialog
         open={confirming}
-        title="Regenerate recovery codes?"
-        confirmLabel="Regenerate"
-        busyLabel="Generating…"
-        busy={busy}
-        error={error}
+        left={left}
         onClose={() => {
           setConfirming(false);
         }}
-        onConfirm={() => {
-          setBusy(true);
-          setError(null);
-          void regenerateRecoveryCodes(me.csrf_token).then((result) => {
-            setBusy(false);
-            if (!result.ok) {
-              setError(result.error);
-              return;
-            }
-            setConfirming(false);
-            setFresh(result.data);
-            onRefresh();
-          });
+        onDone={(codes) => {
+          setConfirming(false);
+          setFresh(codes);
+          onRefresh();
         }}
-      >
-        Your {String(left)} unused code{left === 1 ? '' : 's'} stop working immediately. You will be
-        shown ten new ones, once.
-      </ConfirmDialog>
+      />
 
       <ShownOnceDialog
         open={fresh !== null}
@@ -317,6 +298,111 @@ function RecoveryCodesRow(): React.JSX.Element {
         {fresh !== null && <RecoveryCodes codes={fresh} />}
       </ShownOnceDialog>
     </>
+  );
+}
+
+/**
+ * Asks for both factors again before minting codes (ERRORS E100): each code signs in without
+ * either, so the session alone is not enough. A wrong pair names neither factor.
+ */
+function RegenerateDialog({
+  open,
+  left,
+  onClose,
+  onDone,
+}: {
+  readonly open: boolean;
+  readonly left: number;
+  readonly onClose: () => void;
+  readonly onDone: (codes: readonly string[]) => void;
+}): React.JSX.Element {
+  const { me } = useSession();
+  const [password, setPassword] = useState('');
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+
+  const reset = (): void => {
+    setPassword('');
+    setCode('');
+    setError(null);
+  };
+
+  async function submit(): Promise<void> {
+    setBusy(true);
+    setError(null);
+    const result = await regenerateRecoveryCodes(me.csrf_token, password, code.trim());
+    setBusy(false);
+    if (!result.ok) {
+      setCode('');
+      setError(result.error);
+      return;
+    }
+    reset();
+    onDone(result.data);
+  }
+
+  return (
+    <Dialog
+      open={open}
+      size="sm"
+      title="Regenerate recovery codes?"
+      dismissible={!busy}
+      onClose={() => {
+        reset();
+        onClose();
+      }}
+    >
+      <form
+        className="stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        <p>
+          Your {String(left)} unused code{left === 1 ? '' : 's'} stop working immediately. You will
+          be shown ten new ones, once. Confirm it is you: each code signs in without your password
+          or authenticator.
+        </p>
+        <Field
+          label="Current password"
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={setPassword}
+          revealable
+          autoFocus
+          error={fieldMessage(error, 'current_password')}
+        />
+        <Field
+          label="Authenticator code"
+          autoComplete="one-time-code"
+          inputMode="numeric"
+          maxLength={10}
+          mono
+          value={code}
+          onChange={setCode}
+          error={fieldMessage(error, 'code')}
+        />
+        {error !== null && <ErrorNotice error={error} />}
+        <div className="dialog__actions">
+          <Button
+            variant="ghost"
+            disabled={busy}
+            onClick={() => {
+              reset();
+              onClose();
+            }}
+          >
+            Cancel
+          </Button>
+          <Button variant="danger" type="submit" busy={busy} busyLabel="Generating…">
+            Regenerate
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 

@@ -41,6 +41,8 @@ class Action:
     LOGIN_FAILED: Final = "admin.login_failed"
     LOGIN_LOCKED: Final = "admin.login_locked"
     MFA_FAILED: Final = "admin.mfa_failed"
+    # A sensitive change re-asked for both factors and did not get them (ERRORS E100).
+    STEP_UP_FAILED: Final = "admin.step_up_failed"
     LOGOUT: Final = "admin.logout"
     SESSION_REVOKED: Final = "admin.session_revoked"
     SESSION_BINDING_MISMATCH: Final = "admin.session_binding_mismatch"

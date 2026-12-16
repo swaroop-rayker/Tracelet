@@ -372,10 +372,19 @@ export function confirmTotp(confirmToken: string, code: string): Promise<ApiResu
   });
 }
 
-export function regenerateRecoveryCodes(csrfToken: string): Promise<ApiResult<readonly string[]>> {
+/**
+ * New recovery codes, which needs both factors again (ERRORS E100): each code signs in
+ * without either, so a session alone must not mint them. A wrong pair is 403 STEP_UP_FAILED.
+ */
+export function regenerateRecoveryCodes(
+  csrfToken: string,
+  currentPassword: string,
+  code: string,
+): Promise<ApiResult<readonly string[]>> {
   return request(`${AUTH}/totp/regenerate-codes`, {
     method: 'POST',
     csrfToken,
+    body: { current_password: currentPassword, code },
     parse: parseCodes,
   });
 }

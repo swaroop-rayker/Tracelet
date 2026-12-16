@@ -227,7 +227,7 @@ generated TypeScript client are regenerated from it and checked for drift by CI 
 | `POST` | `/api/v1/auth/password` | any | `{current_password, new_password}` → `204`, revokes every **other** session |
 | `POST` | `/api/v1/auth/enroll` | — | `{token, password, email_token?}` → `200 {secret, otpauth_uri, recovery_codes[], hint, confirm_token}` — **returned exactly once**. `email_token` is the `ev` of an emailed invitation; a genuine one verifies the address (ADR-0035) |
 | `POST` | `/api/v1/auth/totp/confirm` | — | `{confirm_token, code}` → `204` + `Set-Cookie`. Activates the account **and signs in** |
-| `POST` | `/api/v1/auth/totp/regenerate-codes` | any | `200 [10 codes]`, invalidates the old set |
+| `POST` | `/api/v1/auth/totp/regenerate-codes` | any | `{current_password, code}` → `200 [10 codes]`, invalidates the old set. **Both factors again** (ERRORS E100): a wrong pair is `403 STEP_UP_FAILED`, naming neither, and counts toward the lockout; reaching it also revokes this session. `423` while locked |
 | `GET` | `/api/v1/auth/sessions` | any | Own active sessions |
 | `DELETE` | `/api/v1/auth/sessions/{id}` | any | Revoke one of your own. Another admin's is `404`, not `403` |
 | `POST` | `/api/v1/auth/telegram/verify/start` | any | `{chat_id}` → `202`, sends a code to that chat |
@@ -1318,6 +1318,7 @@ no SQL, no internal hostname (F15.AC3). The detail is written to the log under t
 | `TOTP_NOT_ENROLLED` | 403 | Enrolment incomplete; no dashboard access (F8.AC4) |
 | `FORBIDDEN_ROLE` | 403 | Valid session, insufficient role |
 | `CSRF_INVALID` | 403 | Missing or mismatched token, or bad `Origin` |
+| `STEP_UP_FAILED` | 403 | A sensitive change asked again for the password and an authenticator code, and they were not right; names neither (ERRORS E100). **M9.2** |
 | `ACCOUNT_LOCKED` | 423 | Too many failures; `Retry-After` set |
 | `NOT_FOUND` | 404 | Resource absent or not visible to this caller |
 | `LAST_OWNER` | 409 | Would leave zero active owners (F8.AC13) |

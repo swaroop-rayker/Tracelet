@@ -52,6 +52,7 @@ from tracelet.errors import (
     DependencyUnavailable,
     MfaInvalid,
     NotFound,
+    StepUpFailed,
     Unauthenticated,
     ValidationFailed,
 )
@@ -425,6 +426,70 @@ async def _signed_in(db: AsyncSession, admin_id: uuid.UUID) -> None:
     await db.execute(
         update(Admin).where(Admin.id == admin_id).values(failed_login_count=0, locked_until=None)
     )
+
+
+async def verify_step_up(
+    db: AsyncSession,
+    settings: Settings,
+    *,
+    admin: Admin,
+    session_id: uuid.UUID,
+    password: str,
+    code: str,
+    purpose: str,
+    ip: str | None,
+    trace_id: str | None,
+) -> None:
+    """Both factors again, for a change a session alone must not make (ERRORS E100).
+
+    A session proves someone signed in, not that the person at the keyboard now is the
+    account holder: an unlocked browser or a hostile extension rides it. Recovery codes each
+    sign in without password or authenticator, so minting them needs both factors again.
+
+    Both are always checked, and a failure names neither. A failure counts toward the
+    account lockout like a sign-in failure (E97); reaching it also ends this session, so
+    whoever is guessing from it is out as well. A success records the code's step, so the
+    same code cannot be replayed at sign-in.
+    """
+    if admin.locked_until is not None and admin.locked_until > now():
+        retry_seconds = int((admin.locked_until - now()).total_seconds())
+        raise AccountLocked(f"Too many failed attempts. Try again in {retry_seconds} seconds.")
+
+    password_ok = admin.password_hash is not None and await off_loop(
+        passwords.verify, admin.password_hash, admin.password_params, password, settings
+    )
+    step: int | None = None
+    if admin.totp_secret_enc is not None and admin.totp_key_version is not None:
+        result = totp.verify(
+            sealed=Envelope(key_version=admin.totp_key_version, payload=admin.totp_secret_enc),
+            admin_id=admin.id,
+            code=code,
+            last_counter=admin.totp_last_counter,
+            key_path=str(settings.ip_key_file),
+        )
+        step = result.step if result.ok else None
+
+    if password_ok and step is not None:
+        await db.execute(
+            update(Admin)
+            .where(Admin.id == admin.id)
+            .values(totp_last_counter=step, failed_login_count=0, locked_until=None)
+        )
+        return
+
+    failed = await _count_failure(db, admin.id)
+    if failed >= MAX_FAILED_LOGINS:
+        await sessions.revoke(db, session_id, reason="step_up_lockout")
+    await audit.record(
+        db,
+        action=audit.Action.STEP_UP_FAILED,
+        actor_admin_id=admin.id,
+        actor_ip_prefix=sessions.prefix_of(ip),
+        trace_id=trace_id,
+        detail={"purpose": purpose, "failed_count": failed},
+        independent=True,
+    )
+    raise StepUpFailed("The password or the authenticator code is not right.")
 
 
 # ---------------------------------------------------------------------------

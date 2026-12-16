@@ -727,10 +727,17 @@ async def test_a_code_typed_in_lower_case_with_spaces_is_accepted(
 
 
 async def test_regenerating_codes_invalidates_the_old_set(
-    owner: SignedIn, db_client: AsyncClient, new_client: ClientFactory
+    owner: SignedIn, db_client: AsyncClient, new_client: ClientFactory, totp_clock: TotpClock
 ) -> None:
     """Otherwise a leaked old code stays valid after the admin "rotated" them."""
-    regenerated = await db_client.post(f"{AUTH}/totp/regenerate-codes", headers=owner.headers())
+    regenerated = await db_client.post(
+        f"{AUTH}/totp/regenerate-codes",
+        json={
+            "current_password": owner.password,
+            "code": await totp_clock.code(owner.secret, owner.id),
+        },
+        headers=owner.headers(),
+    )
 
     assert regenerated.status_code == 200
     fresh = regenerated.json()
@@ -747,6 +754,52 @@ async def test_regenerating_codes_invalidates_the_old_set(
     assert (
         await another.post(f"{AUTH}/recovery-code", json={"email": owner.email, "code": fresh[0]})
     ).status_code == 204
+
+
+async def test_regenerating_codes_needs_the_password_and_an_authenticator_code(
+    owner: SignedIn, db_client: AsyncClient, new_client: ClientFactory, totp_clock: TotpClock
+) -> None:
+    """ERRORS E100. A session alone minted ten codes that each sign in without password or
+    authenticator, surviving a password change. Now both factors are asked for again, and a
+    wrong pair names neither."""
+    url = f"{AUTH}/totp/regenerate-codes"
+    bare = await db_client.post(url, headers=owner.headers())
+    assert bare.status_code == 422
+
+    for password, code in (
+        ("wrong-password-entirely", await totp_clock.code(owner.secret, owner.id)),
+        (owner.password, helpers.wrong_code(owner.secret)),
+    ):
+        refused = await db_client.post(
+            url, json={"current_password": password, "code": code}, headers=owner.headers()
+        )
+        assert refused.status_code == 403
+        assert refused.json()["code"] == "STEP_UP_FAILED"
+        await helpers.clear_rate_limits()
+
+    assert (await helpers.reload_admin(owner.id)).failed_login_count == 2
+    assert len(await helpers.audit_details(owner.id, "admin.step_up_failed")) == 2
+    # Nothing was minted: the old set still signs in.
+    still = await (await new_client()).post(
+        f"{AUTH}/recovery-code", json={"email": owner.email, "code": owner.recovery_codes[0]}
+    )
+    assert still.status_code == 204
+
+
+async def test_step_up_failures_lock_the_account_and_end_the_session(
+    owner: SignedIn, db_client: AsyncClient
+) -> None:
+    """ERRORS E100. Whoever is guessing from a session is put out with the lockout."""
+    for _ in range(MAX_FAILED_LOGINS):
+        refused = await db_client.post(
+            f"{AUTH}/totp/regenerate-codes",
+            json={"current_password": "wrong-password-entirely", "code": "000000"},
+            headers=owner.headers(),
+        )
+        assert refused.status_code == 403
+
+    assert (await helpers.reload_admin(owner.id)).locked_until is not None
+    assert (await db_client.get(f"{AUTH}/me")).status_code == 401
 
 
 # ---------------------------------------------------------------------------

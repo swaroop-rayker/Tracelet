@@ -715,7 +715,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Issue a fresh set of recovery codes, invalidating the old ones */
+        /**
+         * Issue a fresh set of recovery codes, invalidating the old ones
+         * @description Needs the current password and an authenticator code as well as the session (ERRORS E100): each recovery code signs in without either, so a session alone -- an unlocked browser, a hostile extension -- must not mint ten of them. A wrong pair is 403 STEP_UP_FAILED, naming neither, and counts toward the account lockout.
+         */
         post: operations["regenerate_codes_api_v1_auth_totp_regenerate_codes_post"];
         delete?: never;
         options?: never;
@@ -4023,6 +4026,16 @@ export interface components {
             /** Email */
             email: string;
         };
+        /**
+         * RegenerateCodesRequest
+         * @description Both factors again (ERRORS E100): a session alone does not mint recovery codes.
+         */
+        RegenerateCodesRequest: {
+            /** Code */
+            code: string;
+            /** Current Password */
+            current_password: string;
+        };
         /** RegionCreate */
         RegionCreate: {
             /** Description */
@@ -6482,7 +6495,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegenerateCodesRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -6491,6 +6508,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": string[];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

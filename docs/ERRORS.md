@@ -3216,6 +3216,34 @@ A lockfile would stop the drift; that is a tooling decision for the owner.
 
 ---
 
+### E100 — One ridden session could mint ten lasting sign-ins
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (finding M4). `POST /auth/totp/regenerate-codes`
+needed only a session and the CSRF token. Each recovery code signs in without password or
+authenticator (ADR-0008), so anyone riding a session once -- an unlocked browser, a hostile
+extension -- could mint ten, silently invalidating the owner's set. A password change revokes
+sessions but not codes, and a reset neither, so the codes outlived every remedy the owner
+would reach for.
+
+**Root cause.** Regeneration was treated as profile management (F8.AC14) like a theme change,
+although what it creates is a credential stronger than the session that asked for it.
+
+**Fix.** The route takes `{current_password, code}` and calls `service.verify_step_up`: both
+factors are always checked; a wrong pair is `403 STEP_UP_FAILED` naming neither, audited
+`admin.step_up_failed`, and counts toward the lockout (E97); reaching the lockout also revokes
+the session it came from; a locked account gets `423`; an accepted code advances the replay
+mark. The Security page asks for both in its regenerate dialog. SPEC §11 row 51.
+
+**Prevention.** `test_regenerating_codes_needs_the_password_and_an_authenticator_code` and
+`test_step_up_failures_lock_the_account_and_end_the_session` (both failed on the old code). A
+change that creates a credential is a step-up, not a preference.
+
+**Related:** F8.AC6, F8.AC14, ADR-0008, RISKS R18, E97.
+
+---
+
 Add entries here as bugs are found and fixed. Use the next available `E<n>` identifier and
 the same structure: symptom, root cause, fix, **prevention**.
 

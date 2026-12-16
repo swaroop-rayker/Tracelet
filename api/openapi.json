@@ -6558,6 +6558,29 @@
         "title": "RecoveryCodeRequest",
         "type": "object"
       },
+      "RegenerateCodesRequest": {
+        "description": "Both factors again (ERRORS E100): a session alone does not mint recovery codes.",
+        "properties": {
+          "code": {
+            "maxLength": 10,
+            "minLength": 6,
+            "title": "Code",
+            "type": "string"
+          },
+          "current_password": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Current Password",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current_password",
+          "code"
+        ],
+        "title": "RegenerateCodesRequest",
+        "type": "object"
+      },
       "RegionCreate": {
         "properties": {
           "description": {
@@ -16513,7 +16536,18 @@
     },
     "/api/v1/auth/totp/regenerate-codes": {
       "post": {
+        "description": "Needs the current password and an authenticator code as well as the session (ERRORS E100): each recovery code signs in without either, so a session alone -- an unlocked browser, a hostile extension -- must not mint ten of them. A wrong pair is 403 STEP_UP_FAILED, naming neither, and counts toward the account lockout.",
         "operationId": "regenerate_codes_api_v1_auth_totp_regenerate_codes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegenerateCodesRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -16528,6 +16562,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "Issue a fresh set of recovery codes, invalidating the old ones",

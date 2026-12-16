@@ -182,6 +182,16 @@ class ForbiddenRole(TraceletError):
     title = "Insufficient role"
 
 
+class StepUpFailed(TraceletError):
+    """A sensitive change asked again for the password and an authenticator code, and they
+    were not right (ERRORS E100). Neither factor is named: that would tell someone riding
+    a session which half to keep guessing."""
+
+    status = 403
+    code = "STEP_UP_FAILED"
+    title = "Password or authenticator code not accepted"
+
+
 class CsrfInvalid(TraceletError):
     status = 403
     code = "CSRF_INVALID"
