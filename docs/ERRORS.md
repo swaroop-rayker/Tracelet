@@ -3092,6 +3092,73 @@ which caught this, stays: it inspects the image, not the build's exit code.
 
 ---
 
+### E96 — Recovery-code sign-in told real accounts apart, and froze the worker per attempt
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (code review, not seen in the wild). Three
+faults on `POST /api/v1/auth/recovery-code`:
+1. A wrong code on a real account took up to ten Argon2id verifications, an unknown address
+   one: a tenfold difference in response time, readable with one request per guessed address
+   (F8.AC10 promises indistinguishable timing; API §4.2 said it held).
+2. The limiter was keyed only on the address typed, so made-up addresses were unlimited from
+   one network.
+3. Every Argon2id call -- sign-in, password change, reset, enrolment, recovery codes -- ran
+   synchronously on the event loop. With one worker, each froze every capture in flight for a
+   few hundred milliseconds on the e2-micro, and a recovery attempt for seconds. Together with
+   (2), a few requests a second with random addresses kept the loop blocked: captures fell to
+   Caddy's fallback pages (redirected, not recorded) and the dashboard stopped answering.
+
+**Root cause.** (1) `recovery.consume` returned at the first match and checked only the
+account's unused codes, while the unknown-address branch did one dummy verification; the
+timing test covered `/login` only. (2) The per-network limit `/login` has was never added
+here. (3) argon2-cffi was called directly from `async` code; nothing moved it off the loop.
+
+**Fix.** `crypto.hashing.off_loop` runs every Argon2id hash and verification in one dedicated
+thread (argon2-cffi releases the GIL; one thread keeps the transient memory at one 32 MiB
+working set, CLAUDE.md §5). Recovery verification is always exactly `CODE_COUNT` (ten)
+verifications, padded with dummy ones and never stopping at a match, for a real account and
+an unknown address alike, and both write the same audit row. A new limit, `recovery_ip`
+(10/hr, burst 5, per network), runs before the per-account one.
+
+**Prevention.** `test_recovery_code_timing_does_not_reveal_whether_an_account_exists` and
+`test_the_recovery_limiter_is_keyed_per_network_too` (integration);
+`test_verification_is_always_ten_argon2_calls` and
+`test_argon2_runs_in_one_thread_off_the_event_loop` (unit). The first three failed on the old
+code.
+
+**Related:** F8.AC10, F11.AC5, ADR-0010, ARCHITECTURE §6.3, E93, E97.
+
+---
+
+### E97 — Anyone holding the password could guess authenticator codes indefinitely
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit. `POST /api/v1/auth/mfa` was limited per network
+only (10 per 15 minutes). A wrong code neither counted toward the account lockout nor spent
+the challenge, and every correct password reset the failure count before the code was even
+asked for. With the password, a few hundred networks gave even odds of guessing a code within
+hours. System Health labelled the limit "per account".
+
+**Root cause.** The lockout was built for the password step alone, and cleared by it. API §13
+justified the network key with "the challenge is already single-use", which held only for a
+correct code: a wrong one left the challenge open for its five minutes.
+
+**Fix.** A wrong code counts toward the same lockout as a wrong password (8, then 30 minutes),
+incremented in SQL so concurrent guesses all count; reaching it spends the challenge. The
+count is cleared only by a completed sign-in (both factors, or a recovery code), not by the
+password, except that a lockout that has run out starts a fresh count. A code submitted
+while the account is locked is refused as locked. The network limit stays, labelled as one.
+
+**Prevention.** `test_wrong_authenticator_codes_count_toward_the_lockout`,
+`test_a_correct_password_alone_does_not_clear_the_failure_count` (both failed on the old code)
+and `test_an_expired_lockout_starts_a_fresh_count`.
+
+**Related:** F8.AC5, F8.AC9, F11.AC5, ADR-0008, ADR-0010, SPEC §11 row 50, E96.
+
+---
+
 Add entries here as bugs are found and fixed. Use the next available `E<n>` identifier and
 the same structure: symptom, root cause, fix, **prevention**.
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from tracelet.auth import recovery
 from tracelet.auth.recovery import (
     ALPHABET,
     CODE_COUNT,
@@ -87,3 +88,34 @@ def test_a_wrong_length_input_is_returned_without_grouping() -> None:
 def test_normalisation_of_empty_input_does_not_raise() -> None:
     assert normalise("") == ""
     assert normalise("----") == ""
+
+
+# ---------------------------------------------------------------------------
+# Constant work (F8.AC10, ERRORS E96)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("stored", "match_at"), [(10, None), (10, 0), (3, None), (3, 2), (0, None)]
+)
+def test_verification_is_always_ten_argon2_calls(
+    monkeypatch: pytest.MonkeyPatch, stored: int, match_at: int | None
+) -> None:
+    """The time a recovery attempt takes must not say whether the account exists, how many
+    codes it has left, or which one matched. Before E96 an unknown address cost one Argon2
+    verification and a real account up to ten, and the loop stopped at the first match."""
+
+    calls: list[str] = []
+
+    def fake_verify(stored_hash: str, _candidate: str | bytes) -> bool:
+        calls.append("real")
+        return stored_hash == f"h{match_at}"
+
+    monkeypatch.setattr(recovery, "verify_password", fake_verify)
+    monkeypatch.setattr(recovery, "verify_dummy_password", lambda: calls.append("dummy"))
+
+    found = recovery._match([f"h{i}" for i in range(stored)], "ZZZZZ-ZZZZZ")
+
+    assert found == match_at
+    assert len(calls) == CODE_COUNT
+    assert calls.count("real") == stored

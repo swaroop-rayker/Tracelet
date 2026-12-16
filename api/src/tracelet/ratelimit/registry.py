@@ -64,7 +64,12 @@ REGISTRY: Final[tuple[Entry, ...]] = (
         "Sign-in attempts per network",
         "Per network, across every account.",
     ),
-    Entry(gcra.MFA_PER_IDENTIFIER, "admin", "Authenticator codes per account", "Per account."),
+    Entry(
+        gcra.MFA_PER_PREFIX,
+        "admin",
+        "Authenticator codes per network",
+        "Per network. Each account also locks after repeated wrong passwords or codes (F8.AC9).",
+    ),
     Entry(
         gcra.RESET_REQUEST_PER_IDENTIFIER,
         "admin",
@@ -72,6 +77,12 @@ REGISTRY: Final[tuple[Entry, ...]] = (
         "Per account; the link goes to the account's chosen channel, Telegram or email.",
     ),
     Entry(gcra.RECOVERY_PER_IDENTIFIER, "admin", "Recovery-code uses per account", "Per account."),
+    Entry(
+        gcra.RECOVERY_PER_PREFIX,
+        "admin",
+        "Recovery-code uses per network",
+        "Per network, across every account: each use costs ten password-strength checks.",
+    ),
     Entry(
         gcra.EMAIL_VERIFY_PER_ADMIN,
         "admin",

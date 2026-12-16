@@ -12,6 +12,7 @@ and the TOTP verification are all the real implementations (ES3, F14.AC7).
 
 from __future__ import annotations
 
+import datetime as dt
 import time
 import uuid
 
@@ -1019,6 +1020,52 @@ async def test_login_timing_does_not_reveal_whether_an_account_exists(
     assert ratio < 3.0, f"timing differed by {ratio:.2f}x; account-enumeration oracle"
 
 
+async def test_recovery_code_timing_does_not_reveal_whether_an_account_exists(
+    owner: SignedIn, new_client: ClientFactory
+) -> None:
+    """ERRORS E96. A wrong code on a real account cost ten Argon2 verifications, an unknown
+    address one: a tenfold difference, readable with one request per guessed address."""
+
+    async def attempt(email: str) -> float:
+        client = await new_client()
+        started = time.perf_counter()
+        response = await client.post(
+            f"{AUTH}/recovery-code", json={"email": email, "code": "ZZZZZ-ZZZZZ"}
+        )
+        elapsed = time.perf_counter() - started
+        assert response.status_code == 401
+        await helpers.clear_rate_limits()
+        return elapsed
+
+    known = min([await attempt(owner.email) for _ in range(3)])
+    unknown = min([await attempt(helpers.new_email("absent")) for _ in range(3)])
+
+    ratio = max(known, unknown) / min(known, unknown)
+    assert ratio < 3.0, f"timing differed by {ratio:.2f}x; account-enumeration oracle"
+
+
+async def test_the_recovery_limiter_is_keyed_per_network_too(
+    new_client: ClientFactory,
+) -> None:
+    """ERRORS E96. Keyed only on the address typed, made-up addresses were unlimited from
+    one network, each costing ten Argon2 verifications on the box."""
+    client = await new_client()
+    statuses: list[int] = []
+    for _ in range(8):
+        response = await client.post(
+            f"{AUTH}/recovery-code",
+            json={"email": helpers.new_email("made-up"), "code": "ZZZZZ-ZZZZZ"},
+        )
+        statuses.append(response.status_code)
+        if response.status_code == 429:
+            assert response.json()["code"] == "RATE_LIMITED"
+            assert int(response.headers["retry-after"]) > 0
+            break
+
+    assert statuses[0] == 401, "the first attempts must reach the auth path"
+    assert statuses[-1] == 429, f"no per-network limit: {statuses}"
+
+
 # ---------------------------------------------------------------------------
 # Rate limiting (F8.AC9)
 # ---------------------------------------------------------------------------
@@ -1128,6 +1175,93 @@ async def test_a_successful_login_clears_the_failure_counter(
     )
 
     assert (await helpers.reload_admin(owner.id)).failed_login_count == 0
+
+
+async def test_wrong_authenticator_codes_count_toward_the_lockout(
+    owner: SignedIn, new_client: ClientFactory, totp_clock: TotpClock
+) -> None:
+    """ERRORS E97. With the password in hand, codes were limited only per network: wrong
+    codes never counted, and every correct password reset the count. Now they lock the
+    account like wrong passwords, and the challenge they were typed into is spent."""
+    client = await new_client()
+    first = await client.post(
+        f"{AUTH}/login", json={"email": owner.email, "password": owner.password}
+    )
+    assert first.status_code == 200, first.text
+    mfa_token = first.json()["mfa_token"]
+
+    for _ in range(MAX_FAILED_LOGINS):
+        wrong = await client.post(
+            f"{AUTH}/mfa", json={"mfa_token": mfa_token, "code": helpers.wrong_code(owner.secret)}
+        )
+        assert wrong.status_code == 401
+        # The per-network limiter would answer 429 first; this test is about the account.
+        await helpers.clear_rate_limits()
+
+    admin = await helpers.reload_admin(owner.id)
+    assert admin.failed_login_count == MAX_FAILED_LOGINS
+    assert admin.locked_until is not None
+    failures = await helpers.audit_details(owner.id, "admin.mfa_failed")
+    assert failures[-1]["failed_count"] == MAX_FAILED_LOGINS
+
+    right = await client.post(
+        f"{AUTH}/mfa",
+        json={"mfa_token": mfa_token, "code": await totp_clock.code(owner.secret, owner.id)},
+    )
+    assert right.status_code == 401, "the challenge is spent once the account locks"
+
+    again = await client.post(
+        f"{AUTH}/login", json={"email": owner.email, "password": owner.password}
+    )
+    assert again.status_code == 423
+    assert again.json()["code"] == "ACCOUNT_LOCKED"
+
+
+async def test_a_correct_password_alone_does_not_clear_the_failure_count(
+    owner: SignedIn, new_client: ClientFactory, totp_clock: TotpClock
+) -> None:
+    """ERRORS E97. The password is half a sign-in; only the whole one clears the count."""
+    client = await new_client()
+    await client.post(
+        f"{AUTH}/login", json={"email": owner.email, "password": "wrong-password-entirely"}
+    )
+    await helpers.clear_rate_limits()
+
+    first = await client.post(
+        f"{AUTH}/login", json={"email": owner.email, "password": owner.password}
+    )
+    assert first.status_code == 200, first.text
+    assert (await helpers.reload_admin(owner.id)).failed_login_count == 1
+
+    done = await client.post(
+        f"{AUTH}/mfa",
+        json={
+            "mfa_token": first.json()["mfa_token"],
+            "code": await totp_clock.code(owner.secret, owner.id),
+        },
+    )
+    assert done.status_code == 204, done.text
+    assert (await helpers.reload_admin(owner.id)).failed_login_count == 0
+
+
+async def test_an_expired_lockout_starts_a_fresh_count(
+    owner: SignedIn, new_client: ClientFactory
+) -> None:
+    """Otherwise the first typo after a lockout ran out would lock the account again."""
+    await helpers.set_failures(
+        owner.id,
+        count=MAX_FAILED_LOGINS,
+        locked_until=dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1),
+    )
+    client = await new_client()
+    first = await client.post(
+        f"{AUTH}/login", json={"email": owner.email, "password": owner.password}
+    )
+    assert first.status_code == 200, first.text
+
+    admin = await helpers.reload_admin(owner.id)
+    assert admin.failed_login_count == 0
+    assert admin.locked_until is None
 
 
 # ---------------------------------------------------------------------------

@@ -272,7 +272,7 @@ async def mfa(
     await _enforce(
         db,
         key=sessions.prefix_of(ip) or "unknown",
-        limit=gcra.MFA_PER_IDENTIFIER,
+        limit=gcra.MFA_PER_PREFIX,
         detail="Too many code attempts.",
     )
 
@@ -312,7 +312,15 @@ async def use_recovery_code(
 ) -> Response:
     ip = client_ip(request, settings)
     # Tighter than the password limit: each attempt costs ten Argon2 verifications at
-    # 32 MiB, so this is a memory-amplification vector as well as a credential one.
+    # 32 MiB, so this is a memory-amplification vector as well as a credential one. The
+    # network first (ERRORS E96): before any lookup, and before a made-up address can
+    # even create a bucket of its own.
+    await _enforce(
+        db,
+        key=sessions.prefix_of(ip) or "unknown",
+        limit=gcra.RECOVERY_PER_PREFIX,
+        detail="Too many recovery attempts from this network.",
+    )
     await _enforce(
         db,
         key=payload.email.lower(),

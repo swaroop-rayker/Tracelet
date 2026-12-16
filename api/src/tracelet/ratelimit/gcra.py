@@ -231,7 +231,9 @@ LOGIN_PER_IDENTIFIER = Limit(
     name="login_id", per_period=5, period=dt.timedelta(minutes=15), burst=5
 )
 LOGIN_PER_PREFIX = Limit(name="login_ip", per_period=20, period=dt.timedelta(hours=1), burst=10)
-MFA_PER_IDENTIFIER = Limit(name="mfa_id", per_period=10, period=dt.timedelta(minutes=15), burst=5)
+# Per network. The bucket name stays "mfa_id" so an override saved before E97 still applies;
+# the account itself is protected by the lockout, which counts wrong codes since E97.
+MFA_PER_PREFIX = Limit(name="mfa_id", per_period=10, period=dt.timedelta(minutes=15), burst=5)
 RESET_REQUEST_PER_IDENTIFIER = Limit(
     name="reset_req", per_period=3, period=dt.timedelta(hours=1), burst=3
 )
@@ -239,6 +241,11 @@ RESET_REQUEST_PER_IDENTIFIER = Limit(
 # endpoint is a memory-amplification vector as much as a credential one.
 RECOVERY_PER_IDENTIFIER = Limit(
     name="recovery", per_period=5, period=dt.timedelta(hours=1), burst=3
+)
+# And per network (ERRORS E96): keyed only on the address typed, a stream of made-up
+# addresses was unlimited, and every attempt costs ten Argon2 verifications.
+RECOVERY_PER_PREFIX = Limit(
+    name="recovery_ip", per_period=10, period=dt.timedelta(hours=1), burst=5
 )
 
 # ADR-0035. Sending a verification email spends the provider's daily allowance (300 on

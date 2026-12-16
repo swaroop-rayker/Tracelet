@@ -770,7 +770,7 @@ load. `TRACELET_DB_MAX_CONNECTIONS` must be kept in step with the
 
 | Spike | Size | Mitigation |
 |---|---|---|
-| Argon2id verification | 32 MB × concurrent logins | **Pinned to `m=32MiB, t=3, p=1`. Library defaults of 64 MiB to 1 GiB would OOM the box on one login.** Logins are serialised by rate limit |
+| Argon2id verification | 32 MB, one at a time | **Pinned to `m=32MiB, t=3, p=1`. Library defaults of 64 MiB to 1 GiB would OOM the box on one login.** Since ERRORS E96 every hash and verification runs in one dedicated thread per worker (`crypto.hashing.off_loop`), so concurrent attempts queue rather than overlap, and the event loop -- the redirect path -- keeps running while one hashes |
 | `pg_dump` | ~40 MB | Scheduled off-peak, streamed and compressed. A subprocess of the API, inside its `mem_limit` (ADR-0022) |
 | `pg_restore` into `tracelet_verify` | ~40 MB, plus the database's size on disk while it exists | Monthly, off-peak; refuses to start without the free disk; the scratch database is dropped whatever the outcome (ADR-0022) |
 | `tl restore` (bare-metal) | `pg_restore` inside the `db` container's limit; the dump twice on disk (the copy and the container's `/tmp`) | By hand, once, before the api starts, into a new volume only; the copies are removed afterwards (ADR-0030) |
@@ -785,6 +785,7 @@ load. `TRACELET_DB_MAX_CONNECTIONS` must be kept in step with the
 | Scheduler, per worker | Two asyncio tasks | Negligible. The lock-holding session is one pooled connection for the length of a tick |
 | Jinja2 environment, per worker | Four compiled templates | Under 1 MB |
 | Cloudflare range table | 22 networks, module constant | Negligible |
+| Argon2 thread, per worker (E96) | One thread, idle between sign-ins | A thread stack, a few hundred KB resident; the 32 MiB working set only while hashing, as before |
 
 **Added in M3:**
 

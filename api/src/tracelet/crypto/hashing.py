@@ -14,10 +14,15 @@ same primitive with a secret pepper (ADR-0006).
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import functools
 import hashlib
 import hmac
 import secrets
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Final
 
 import structlog
 from argon2 import PasswordHasher
@@ -91,6 +96,30 @@ def verify_dummy_password() -> None:
         _dummy_hash = _hasher.hash(_DUMMY_PASSWORD)
     with contextlib.suppress(VerifyMismatchError, InvalidHashError):
         _hasher.verify(_dummy_hash, _DUMMY_PASSWORD + "x")
+
+
+# ---------------------------------------------------------------------------
+# Off the event loop
+# ---------------------------------------------------------------------------
+
+# Every Argon2id call in a request runs here, never on the event loop (ERRORS E96). One
+# worker runs the whole capture surface and the admin API on one event loop, and a
+# 32 MiB verification takes a few hundred milliseconds on the e2-micro: called inline,
+# each sign-in attempt froze every capture in flight, and ten of them per recovery-code
+# attempt froze it for seconds. argon2-cffi releases the GIL while it hashes, so the loop
+# keeps serving meanwhile.
+#
+# ONE thread, deliberately: concurrent attempts queue rather than run side by side, so the
+# transient memory stays at one Argon2 working set -- 32 MiB -- however many arrive, exactly
+# as when they were serialised by blocking the loop (CLAUDE.md section 5). Expected RSS:
+# one idle thread's stack, ~8 MB of address space and almost none resident.
+_ARGON2_THREAD: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="argon2")
+
+
+async def off_loop[**P, R](fn: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs) -> R:
+    """Run a password-hashing call in the single Argon2 thread and await its result."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_ARGON2_THREAD, functools.partial(fn, *args, **kwargs))
 
 
 def needs_rehash(stored_hash: str) -> bool:

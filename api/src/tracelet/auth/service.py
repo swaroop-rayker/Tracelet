@@ -42,6 +42,7 @@ from tracelet.crypto.envelope import Envelope
 from tracelet.crypto.hashing import (
     constant_time_equals,
     new_token,
+    off_loop,
     sha256_bytes,
     verify_dummy_password,
 )
@@ -315,7 +316,7 @@ async def authenticate_password(
 
     if admin is None:
         # Equalise timing against the real Argon2 verification below (F8.AC10).
-        verify_dummy_password()
+        await off_loop(verify_dummy_password)
         await audit.record(
             db,
             action=audit.Action.LOGIN_FAILED,
@@ -341,7 +342,7 @@ async def authenticate_password(
     if admin.password_hash is None or admin.status is not AdminStatus.ACTIVE:
         # Enrollment incomplete or account disabled. Still burn the time, so the
         # response is indistinguishable from a wrong password.
-        verify_dummy_password()
+        await off_loop(verify_dummy_password)
         await audit.record(
             db,
             action=audit.Action.LOGIN_FAILED,
@@ -353,12 +354,10 @@ async def authenticate_password(
         )
         raise Unauthenticated("Incorrect credentials.")
 
-    if not passwords.verify(admin.password_hash, admin.password_params, password, settings):
-        failed = admin.failed_login_count + 1
-        values: dict[str, object] = {"failed_login_count": failed}
-        if failed >= MAX_FAILED_LOGINS:
-            values["locked_until"] = now() + LOCKOUT_DURATION
-        await db.execute(update(Admin).where(Admin.id == admin.id).values(**values))
+    if not await off_loop(
+        passwords.verify, admin.password_hash, admin.password_params, password, settings
+    ):
+        failed = await _count_failure(db, admin.id)
         await audit.record(
             db,
             action=audit.Action.LOGIN_FAILED,
@@ -370,18 +369,61 @@ async def authenticate_password(
         )
         raise Unauthenticated("Incorrect credentials.")
 
-    # Correct. Clear the failure counter and upgrade the hash if the policy moved on --
-    # new Argon2 parameters, or a pepper added or rotated (ADR-0036).
-    values = {"failed_login_count": 0, "locked_until": None}
+    # Correct -- but this is half a sign-in, so the failure counter is NOT cleared here
+    # (ERRORS E97): authenticator-code failures count toward the same lockout, and an
+    # attacker who has the password would otherwise reset the count at every attempt and
+    # guess codes forever. It is cleared by a completed sign-in (_signed_in). One
+    # exception: a lockout that has run out starts a fresh count, or the first typo after
+    # it would lock the account again at once.
+    values: dict[str, object] = {}
+    if admin.locked_until is not None:
+        values |= {"failed_login_count": 0, "locked_until": None}
+    # Upgrade the hash if the policy moved on -- new Argon2 parameters, or a pepper added
+    # or rotated (ADR-0036).
     if passwords.needs_upgrade(admin.password_hash, admin.password_params, settings):
-        values["password_hash"], values["password_params"] = passwords.make_hash(password, settings)
+        values["password_hash"], values["password_params"] = await off_loop(
+            passwords.make_hash, password, settings
+        )
         log.info("password_rehashed", admin_id=str(admin.id))
-    await db.execute(update(Admin).where(Admin.id == admin.id).values(**values))
+    if values:
+        await db.execute(update(Admin).where(Admin.id == admin.id).values(**values))
 
     issued = await challenges.issue(
         db, kind=ChallengeKind.MFA, admin_id=admin.id, ttl=MFA_TOKEN_TTL
     )
     return MfaChallenge(token=issued.token, expires_at=issued.expires_at, admin_id=admin.id)
+
+
+async def _count_failure(db: AsyncSession, admin_id: uuid.UUID) -> int:
+    """One more consecutive failure -- a wrong password or a wrong authenticator code --
+    and the lockout once there are ``MAX_FAILED_LOGINS``. Returns the new count.
+
+    Incremented in SQL, not from the row read earlier: two guesses arriving together must
+    both count. Written on the request's session, which commits on a 4xx (ARCHITECTURE
+    5.8), so the count survives the refusal it causes.
+    """
+    failed = int(
+        (
+            await db.execute(
+                update(Admin)
+                .where(Admin.id == admin_id)
+                .values(failed_login_count=Admin.failed_login_count + 1)
+                .returning(Admin.failed_login_count)
+            )
+        ).scalar_one()
+    )
+    if failed >= MAX_FAILED_LOGINS:
+        await db.execute(
+            update(Admin).where(Admin.id == admin_id).values(locked_until=now() + LOCKOUT_DURATION)
+        )
+    return failed
+
+
+async def _signed_in(db: AsyncSession, admin_id: uuid.UUID) -> None:
+    """A completed sign-in clears the failure count: both factors, or a recovery code."""
+    await db.execute(
+        update(Admin).where(Admin.id == admin_id).values(failed_login_count=0, locked_until=None)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -409,6 +451,13 @@ async def complete_mfa(
     if admin.totp_secret_enc is None or admin.totp_key_version is None:
         raise MfaInvalid("Two-factor authentication is not set up for this account.")
 
+    # A lockout reached while this challenge was open applies to it too: the codes are
+    # what the lockout now protects (ERRORS E97).
+    if admin.locked_until is not None and admin.locked_until > now():
+        await challenges.consume(db, kind=ChallengeKind.MFA, token=mfa_token)
+        retry_seconds = int((admin.locked_until - now()).total_seconds())
+        raise AccountLocked(f"Too many failed attempts. Try again in {retry_seconds} seconds.")
+
     result = totp.verify(
         sealed=Envelope(key_version=admin.totp_key_version, payload=admin.totp_secret_enc),
         admin_id=admin.id,
@@ -417,13 +466,21 @@ async def complete_mfa(
         key_path=str(settings.ip_key_file),
     )
     if not result.ok:
+        # Counted with wrong passwords (ERRORS E97). Without it, the only limit on
+        # guessing codes was per network, and anyone holding the password could spread
+        # guesses across networks indefinitely.
+        failed = await _count_failure(db, admin.id)
+        if failed >= MAX_FAILED_LOGINS:
+            # The account is now locked: this challenge is spent, so the next code needs
+            # the password again, which the lockout refuses.
+            await challenges.consume(db, kind=ChallengeKind.MFA, token=mfa_token)
         await audit.record(
             db,
             action=audit.Action.MFA_FAILED,
             actor_admin_id=admin.id,
             actor_ip_prefix=sessions.prefix_of(ip),
             trace_id=trace_id,
-            detail={"reason": result.reason},
+            detail={"reason": result.reason, "failed_count": failed},
             independent=True,
         )
         # "replayed" is reported as invalid on purpose: telling a caller their code
@@ -436,6 +493,7 @@ async def complete_mfa(
     await db.execute(
         update(Admin).where(Admin.id == admin.id).values(totp_last_counter=result.step)
     )
+    await _signed_in(db, admin.id)
 
     issued = await sessions.create(db, admin_id=admin.id, ip=ip, user_agent=user_agent)
     await audit.record(
@@ -583,7 +641,7 @@ async def complete_enrollment(
     )
     codes = await recovery.issue(db, admin.id)
 
-    password_hash, password_params = passwords.make_hash(password, settings)
+    password_hash, password_params = await off_loop(passwords.make_hash, password, settings)
     await db.execute(
         update(Admin)
         .where(Admin.id == admin.id)
@@ -724,14 +782,14 @@ async def change_password(
     believing it locks an attacker out, and without this an attacker holding a live
     session keeps it.
     """
-    if admin.password_hash is None or not passwords.verify(
-        admin.password_hash, admin.password_params, current_password, settings
+    if admin.password_hash is None or not await off_loop(
+        passwords.verify, admin.password_hash, admin.password_params, current_password, settings
     ):
         raise Unauthenticated("Current password is incorrect.")
 
     await validate_new_password(new_password, email=admin.email, settings=settings)
 
-    password_hash, password_params = passwords.make_hash(new_password, settings)
+    password_hash, password_params = await off_loop(passwords.make_hash, new_password, settings)
     await db.execute(
         update(Admin)
         .where(Admin.id == admin.id)
@@ -840,7 +898,7 @@ async def confirm_password_reset(
     if await _consume_single_use_token(db, PasswordResetToken, token) is None:
         raise NotFound("This reset link is invalid or has expired.")
 
-    password_hash, password_params = passwords.make_hash(new_password, settings)
+    password_hash, password_params = await off_loop(passwords.make_hash, new_password, settings)
     await db.execute(
         update(Admin)
         .where(Admin.id == admin.id)
@@ -886,7 +944,21 @@ async def authenticate_recovery_code(
     """
     admin = await get_by_email(db, email)
     if admin is None or admin.status is not AdminStatus.ACTIVE:
-        verify_dummy_password()
+        # The same work and the same audit write as a wrong code on a real account, so
+        # neither the time nor anything else tells the two apart (F8.AC10, ERRORS E96).
+        await recovery.burn_equivalent_time()
+        await audit.record(
+            db,
+            action=audit.Action.LOGIN_FAILED,
+            actor_admin_id=admin.id if admin is not None else None,
+            actor_ip_prefix=sessions.prefix_of(ip),
+            trace_id=trace_id,
+            detail={
+                "reason": "bad_recovery_code",
+                "account": "unknown" if admin is None else f"status_{admin.status.value}",
+            },
+            independent=True,
+        )
         raise Unauthenticated("Incorrect credentials.")
 
     if not await recovery.consume(db, admin.id, code):
@@ -901,6 +973,7 @@ async def authenticate_recovery_code(
         )
         raise Unauthenticated("Incorrect credentials.")
 
+    await _signed_in(db, admin.id)
     issued = await sessions.create(db, admin_id=admin.id, ip=ip, user_agent=user_agent)
     left = await recovery.remaining(db, admin.id)
     await audit.record(

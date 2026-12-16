@@ -444,3 +444,25 @@ async def audit_details_for_target(target_id: uuid.UUID, action: str) -> list[di
             .order_by(AuditLog.id)
         )
         return [dict(row) for row in rows.scalars()]
+
+
+def wrong_code(secret: str) -> str:
+    """A six-digit code the server will certainly refuse: none of the steps it accepts."""
+    accepted = {TotpClock.at(secret, totp.current_step() + d) for d in (-1, 0, 1, 2)}
+    return next(
+        code for code in ("000000", "111111", "222222", "333333", "444444") if code not in accepted
+    )
+
+
+async def set_failures(
+    admin_id: uuid.UUID, *, count: int, locked_until: dt.datetime | None
+) -> None:
+    """Put an account's failure counter and lockout in a given state."""
+    async with session_scope() as db:
+        await db.execute(
+            text(
+                "UPDATE admins SET failed_login_count = :count, locked_until = :until "
+                "WHERE id = :id"
+            ),
+            {"count": count, "until": locked_until, "id": str(admin_id)},
+        )

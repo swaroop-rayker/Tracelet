@@ -281,7 +281,9 @@ runs low without a second round trip.
 Login, reset-request and recovery-code responses are **identical in body and
 indistinguishable in timing** for existing and non-existing accounts, including a dummy
 Argon2 verification on an unknown identifier — measured at 1.01x by hand, and asserted
-within 3x by an integration test. `/auth/reset/request` returns `202` whether or not the
+within 3x by an integration test. **Since ERRORS E96** a recovery-code attempt is always ten
+verifications — one per unused code, padded with dummies, never stopping at a match — for a
+real account and an unknown address alike, with its own timing test. `/auth/reset/request` returns `202` whether or not the
 account exists, whether or not it has a verified chat, and whether or not delivery
 succeeded; the truth goes to the audit log. That is enumeration resistance, not a bug, and a
 client must not add a friendlier per-status message that undoes it.
@@ -312,13 +314,18 @@ re-authentication will start collecting 403s.
 ### 4.4 Rate limits
 
 `login` 5 per 15 min per identifier (burst 5) and 20/hr per prefix (burst 10); `mfa` 10 per
-15 min per prefix; `reset/request` 3/hr per identifier; `recovery-code` 5/hr per identifier
-— deliberately the tightest, because each attempt costs ten Argon2 verifications at 32 MiB
-and is therefore a memory-amplification vector as well as a credential one (F8.AC9,
-ADR-0010).
+15 min per prefix; `reset/request` 3/hr per identifier; `recovery-code` 10/hr per prefix
+(burst 5, checked first, since E96) and 5/hr per identifier — deliberately the tightest,
+because each attempt costs ten Argon2 verifications at 32 MiB and is therefore a
+memory-amplification vector as well as a credential one (F8.AC9, ADR-0010). Every Argon2
+verification runs in one worker thread, never on the event loop (E96).
 
-Separately, **eight consecutive failed passwords lock the account for 30 minutes** and
-answer `423 ACCOUNT_LOCKED` with a retry hint. The limiter throttles a network; the lockout
+Separately, **eight consecutive failures lock the account for 30 minutes** and answer
+`423 ACCOUNT_LOCKED` with a retry hint. A failure is a wrong password **or, since ERRORS
+E97, a wrong authenticator code**; only a completed sign-in (both factors, or a recovery
+code) clears the count — a correct password alone does not — except that a lockout that has
+run out starts a fresh count. Reaching the lockout at `/mfa` spends the challenge, and `/mfa`
+answers `423` while the account is locked. The limiter throttles a network; the lockout
 protects one identity from a distributed attempt that stays under the per-prefix limit.
 
 **A 429 announces itself, and that is deliberate** (F8.AC9 as amended 2026-09-28, SPEC
@@ -1352,16 +1359,17 @@ redirects, or a 404. Any internal failure is logged and the redirect still happe
 | `POST /api/v1/auth/login` | 5 per 15 min (burst 5); 20/hr (burst 10) | identifier; IP prefix |
 | `POST /api/v1/auth/mfa` | 10 per 15 min (burst 5) | IP prefix |
 | `POST /api/v1/auth/reset/request` | 3/hr (burst 3) | identifier |
-| `POST /api/v1/auth/recovery-code` | 5/hr (burst 3) | identifier |
+| `POST /api/v1/auth/recovery-code` | 10/hr (burst 5); 5/hr (burst 3) | IP prefix; identifier |
 | `GET /api/v1/visits/{id}/ip` | 10/hr | admin |
 | All other `/api/v1` | 120/min | session |
 | **Outbound** Nominatim | 1/s, cached | global |
 | **Outbound** external geo APIs | per-source budget + breaker | global |
 | **Outbound** Telegram | per-bot budget + backoff | global |
 
-`/auth/mfa` is keyed on the network prefix rather than on an identifier because the
-caller presents an opaque challenge token at that step, not an address — there is
-nothing else to key on, and the challenge is already single-use and short-lived.
+`/auth/mfa` is keyed on the network prefix because the caller presents an opaque challenge
+token at that step, not an address. The account behind the challenge is protected by the
+lockout instead: since ERRORS E97 every wrong code counts toward it. (The earlier reasoning,
+that the challenge is single-use, held only for a correct code.)
 
 Both directions are covered, which is the brief requirement for upstream and downstream
 limiting (F11.AC7). State lives in PostgreSQL so both Uvicorn workers share one
