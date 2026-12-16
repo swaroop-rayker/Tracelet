@@ -208,6 +208,16 @@ class LastOwner(TraceletError):
     title = "At least one owner must remain"
 
 
+class AdminNotPending(TraceletError):
+    """A setup link is for an admin who has not finished setting up (ERRORS E98). For an
+    active admin it would let the owner replace a colleague's password and authenticator
+    and sign in as them; for a disabled one it would re-enable the account."""
+
+    status = 409
+    code = "ADMIN_NOT_PENDING"
+    title = "This admin has already finished setting up"
+
+
 class LinkHasVisits(TraceletError):
     """Historical data must never be orphaned; archive instead (F1.AC10)."""
 

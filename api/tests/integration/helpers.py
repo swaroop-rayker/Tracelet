@@ -40,6 +40,7 @@ from tracelet.auth.models import (
     AdminRole,
     AdminStatus,
     AuditLog,
+    EnrollmentToken,
     PasswordResetToken,
 )
 from tracelet.config import Settings
@@ -466,3 +467,19 @@ async def set_failures(
             ),
             {"count": count, "until": locked_until, "id": str(admin_id)},
         )
+
+
+async def seed_enrollment_token(admin_id: uuid.UUID, *, created_by: uuid.UUID | None) -> str:
+    """Insert a live setup link straight in the database, beside any other: a link issued
+    before ERRORS E98, when a new one did not retire the old."""
+    token = new_token(32)
+    async with session_scope() as db:
+        db.add(
+            EnrollmentToken(
+                admin_id=admin_id,
+                token_hash=sha256_bytes(token),
+                expires_at=dt.datetime.now(dt.UTC) + dt.timedelta(hours=24),
+                created_by=created_by,
+            )
+        )
+    return token

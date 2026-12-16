@@ -3159,6 +3159,40 @@ and `test_an_expired_lockout_starts_a_fresh_count`.
 
 ---
 
+### E98 — A setup link could take over an active colleague or re-enable a disabled one
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** Found by the M9.2 security audit (finding M3). `POST /api/v1/admins/{id}/enrollment-token`
+issued a link for any admin, whatever their status. Completing it at `/auth/enroll` replaced
+the account's password, authenticator and recovery codes, and `/auth/totp/confirm` set the
+account `active` and signed in. So an owner could become an active colleague (API §5 promised
+they could not), and a disabled admin holding a second, still-unused link re-enabled their own
+account. Links were also never retired: a re-issued invitation, or a completed one, left every
+earlier link live for its 24 hours, and reset links likewise for their 30 minutes.
+
+**Root cause.** The rule existed only in the dashboard: the Team page offers a new link only
+while setup is pending. Neither the route nor `complete_enrollment` checked the status, because
+the host's `tracelet admin reset-totp` (E17) relies on re-enrolling an active sole owner
+through the same link, and nothing told the two issuers apart.
+
+**Fix.** The route answers `409 ADMIN_NOT_PENDING` unless the admin is `pending_enrollment`.
+`complete_enrollment` refuses, as a dead link and audited `admin.enrollment_refused`, a link
+for a `disabled` admin or an owner-issued one (`created_by` set) for an `active` admin; the
+host's links (`created_by` NULL) still re-enrol an active owner. `confirm_totp` refuses a
+disabled admin. Issuing a setup or reset link spends every earlier unused one for that admin,
+and completing one spends the rest.
+
+**Prevention.** `test_a_fresh_link_is_refused_once_setup_is_complete`,
+`test_reissuing_a_link_retires_the_earlier_one`,
+`test_a_leftover_owner_issued_link_cannot_take_over_or_re_enable_an_account` (active and
+disabled) and `test_a_new_reset_link_retires_the_earlier_one`; all five failed on the old code.
+F8.AC12's rule, again: a state check the UI makes is a server check too.
+
+**Related:** F8.AC12, F8.AC13, F8.AC15, API §5, DATA_MODEL 3.3, 3.4, E17.
+
+---
+
 Add entries here as bugs are found and fixed. Use the next available `E<n>` identifier and
 the same structure: symptom, root cause, fix, **prevention**.
 

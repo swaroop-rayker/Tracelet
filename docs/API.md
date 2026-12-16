@@ -222,7 +222,7 @@ generated TypeScript client are regenerated from it and checked for drift by CI 
 | `POST` | `/api/v1/auth/logout` | any | `204`, revokes the current session |
 | `GET` | `/api/v1/auth/me` | any | Current admin, role, TOTP state, `recovery_codes_remaining`, `csrf_token`, theme, timezone, and (M5) `reporting_tz`, the zone analytics buckets are cut in |
 | `PATCH` | `/api/v1/auth/me/preferences` | any | `{theme?, timezone?, health_refresh_seconds?}` → the `/me` body. Theme `semi_dark` (default), `light` or `dark`; timezone an IANA name. **Added in M5** (F9.AC16). `health_refresh_seconds` `5`, `15` (default), `30` or `60`: how often System Health polls for this admin, also on `/me` (F10.AC1, **added in M7**). Display only, so not audited |
-| `POST` | `/api/v1/auth/reset/request` | — | `{email}` → **always `202`**. The link goes to the account's chosen channel, Telegram or a verified email address, else the other verified one, **after** the response is sent (ADR-0035, ERRORS E93). Audited as `admin.password_reset_requested` `{channel, delivery: "queued"}` and then `admin.password_reset_delivered` `{channel, delivered}` |
+| `POST` | `/api/v1/auth/reset/request` | — | `{email}` → **always `202`**. The link goes to the account's chosen channel, Telegram or a verified email address, else the other verified one, **after** the response is sent (ADR-0035, ERRORS E93). Audited as `admin.password_reset_requested` `{channel, delivery: "queued"}` and then `admin.password_reset_delivered` `{channel, delivered}`. Only the newest link is live: a request retires the earlier ones, and a completed reset retires the rest (ERRORS E98) |
 | `POST` | `/api/v1/auth/reset/confirm` | — | `{token, new_password}` → `204`, revokes every session |
 | `POST` | `/api/v1/auth/password` | any | `{current_password, new_password}` → `204`, revokes every **other** session |
 | `POST` | `/api/v1/auth/enroll` | — | `{token, password, email_token?}` → `200 {secret, otpauth_uri, recovery_codes[], hint, confirm_token}` — **returned exactly once**. `email_token` is the `ev` of an emailed invitation; a genuine one verifies the address (ADR-0035) |
@@ -348,14 +348,18 @@ test compares the two responses field by field.
 | `GET` | `/api/v1/admins/{id}` | One admin |
 | `PATCH` | `/api/v1/admins/{id}` | `{display_name?, role?, status?}`. Refuses anything that would remove the last active owner → `409 LAST_OWNER` |
 | `DELETE` | `/api/v1/admins/{id}` | `204`. Your own account → `422`; see below |
-| `POST` | `/api/v1/admins/{id}/enrollment-token` | Optional `{send_email}` → `201 {url, expires_at, email_sent, email_error}`, single-use, 24 hours |
+| `POST` | `/api/v1/admins/{id}/enrollment-token` | Optional `{send_email}` → `201 {url, expires_at, email_sent, email_error}`, single-use, 24 hours. **Only while the admin is `pending_enrollment`**, else `409 ADMIN_NOT_PENDING`; the new link retires any earlier one (ERRORS E98) |
 
 Every admin in `GET /api/v1/admins` also carries `email_verified`, `email_bounced`,
 `email_bounce_reason` and `recovery_channel` (ADR-0035).
 
 There is deliberately **no way to set another admin's password.** An owner invites, and the
 invitee sets their own through a one-time link, so no default password exists anywhere in
-the system and an owner cannot impersonate a colleague with a password they know.
+the system and an owner cannot impersonate a colleague with a password they know. **Since
+ERRORS E98 that holds server-side too:** a setup link is issued only for a pending admin, and
+`/auth/enroll` refuses (as a dead link, `404`, audited `admin.enrollment_refused`) a link for
+a disabled admin, or one an owner issued for an active admin. Only the host's
+`tracelet admin reset-totp` (F8.AC8, E17) may re-enrol an active account.
 
 ### 5.1 `409 LAST_OWNER`, and why DELETE answers `422` instead
 
@@ -1317,6 +1321,7 @@ no SQL, no internal hostname (F15.AC3). The detail is written to the log under t
 | `ACCOUNT_LOCKED` | 423 | Too many failures; `Retry-After` set |
 | `NOT_FOUND` | 404 | Resource absent or not visible to this caller |
 | `LAST_OWNER` | 409 | Would leave zero active owners (F8.AC13) |
+| `ADMIN_NOT_PENDING` | 409 | A setup link is only for an admin who has not finished setting up (ERRORS E98). **M9.2** |
 | `LINK_HAS_VISITS` | 409 | Delete refused; archive instead (F1.AC10) |
 | `DEFAULT_LINK_REQUIRED` | 409 | Would leave no default link |
 | `NONCE_INVALID` | 410 | Enrichment nonce expired, consumed, or mismatched |

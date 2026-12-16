@@ -46,6 +46,7 @@ from tracelet.crypto.hashing import (
     sha256_bytes,
     verify_dummy_password,
 )
+from tracelet.db.dml import execute_rowcount
 from tracelet.errors import (
     AccountLocked,
     DependencyUnavailable,
@@ -532,6 +533,9 @@ async def issue_enrollment_token(
 ) -> EnrollmentOffer:
     token = new_token(32)
     expires = now() + ENROLLMENT_TTL
+    # A fresh link replaces any earlier one (ERRORS E98): a link sent to the wrong place,
+    # or simply superseded, must not stay usable for the rest of its 24 hours.
+    replaced = await _retire_tokens(db, EnrollmentToken, admin_id)
     db.add(
         EnrollmentToken(
             admin_id=admin_id,
@@ -547,9 +551,24 @@ async def issue_enrollment_token(
         target_type="admin",
         target_id=str(admin_id),
         trace_id=trace_id,
+        detail={"replaced": replaced},
     )
     return EnrollmentOffer(
         url=f"{settings.dashboard_base_url}/enroll?token={token}", expires_at=expires
+    )
+
+
+async def _retire_tokens(
+    db: AsyncSession,
+    model: type[EnrollmentToken] | type[PasswordResetToken],
+    admin_id: uuid.UUID,
+) -> int:
+    """Spend every unused token of one kind for one admin; returns how many."""
+    return await execute_rowcount(
+        db,
+        update(model)
+        .where(model.admin_id == admin_id, model.used_at.is_(None))
+        .values(used_at=now()),
     )
 
 
@@ -625,6 +644,32 @@ async def complete_enrollment(
         raise NotFound("This enrollment link is invalid or has expired.")
 
     admin = await get_by_id(db, admin_id)
+    # ERRORS E98. A disabled account is never re-enabled by a link, and an active one is
+    # re-enrolled only by a link the host issued (`tracelet admin reset-totp`, created_by
+    # NULL, E17) -- never by one an owner issued, which would let them become a colleague.
+    # The answer is the same as for a dead link, and the link is spent.
+    issuer = (
+        await db.execute(
+            select(EnrollmentToken.created_by).where(
+                EnrollmentToken.token_hash == sha256_bytes(token)
+            )
+        )
+    ).scalar_one_or_none()
+    if admin.status is AdminStatus.DISABLED or (
+        admin.status is AdminStatus.ACTIVE and issuer is not None
+    ):
+        await _consume_single_use_token(db, EnrollmentToken, token)
+        await audit.record(
+            db,
+            action=audit.Action.ENROLLMENT_REFUSED,
+            target_type="admin",
+            target_id=str(admin.id),
+            trace_id=trace_id,
+            detail={"status": admin.status.value, "issued_by_owner": issuer is not None},
+        )
+        log.warning("enrollment_refused", admin_id=str(admin.id), status=admin.status.value)
+        raise NotFound("This enrollment link is invalid or has expired.")
+
     # Validated BEFORE the token is spent, so a rejected password does not cost the
     # admin their invite (docs/ERRORS.md E14).
     await validate_new_password(password, email=admin.email, settings=settings)
@@ -632,6 +677,8 @@ async def complete_enrollment(
     if await _consume_single_use_token(db, EnrollmentToken, token) is None:
         # Lost a race with a concurrent submission of the same link.
         raise NotFound("This enrollment link is invalid or has expired.")
+    # Any other link for this admin dies with this one (ERRORS E98).
+    await _retire_tokens(db, EnrollmentToken, admin.id)
 
     # The invitation came by email (ADR-0035): finishing from it proves the address.
     email_verified = await channels.confirm_invited_email(db, admin=admin, token=email_token)
@@ -712,6 +759,10 @@ async def confirm_totp(
     admin = await get_by_id(db, claim.admin_id)
     if admin.totp_secret_enc is None or admin.totp_key_version is None:
         raise MfaInvalid("No pending two-factor enrolment.")
+    # Confirming sets the account active: never for one disabled since (ERRORS E98).
+    if admin.status is AdminStatus.DISABLED:
+        await challenges.consume(db, kind=ChallengeKind.TOTP_CONFIRM, token=confirm_token)
+        raise NotFound("This enrolment step has expired. Use the enrollment link again.")
 
     result = totp.verify(
         sealed=Envelope(key_version=admin.totp_key_version, payload=admin.totp_secret_enc),
@@ -848,6 +899,8 @@ async def request_password_reset(
         return None
 
     token = new_token(32)
+    # The newest link is the only live one (ERRORS E98).
+    await _retire_tokens(db, PasswordResetToken, admin.id)
     db.add(
         PasswordResetToken(
             admin_id=admin.id,
@@ -897,6 +950,7 @@ async def confirm_password_reset(
 
     if await _consume_single_use_token(db, PasswordResetToken, token) is None:
         raise NotFound("This reset link is invalid or has expired.")
+    await _retire_tokens(db, PasswordResetToken, admin.id)
 
     password_hash, password_params = await off_loop(passwords.make_hash, new_password, settings)
     await db.execute(

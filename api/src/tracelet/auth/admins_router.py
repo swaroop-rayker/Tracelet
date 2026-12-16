@@ -31,7 +31,7 @@ from tracelet.auth.service import (
     issue_enrollment_token,
 )
 from tracelet.auth.types import AdminEmail
-from tracelet.errors import LastOwner, NotFound, RateLimited, ValidationFailed
+from tracelet.errors import AdminNotPending, LastOwner, NotFound, RateLimited, ValidationFailed
 from tracelet.ratelimit import gcra
 
 log = structlog.get_logger(__name__)
@@ -416,6 +416,17 @@ async def new_enrollment_token(
     payload: EnrollmentTokenRequest | None = None,
 ) -> EnrollmentTokenResponse:
     target = await get_by_id(db, _parse_uuid(admin_id))
+    # Only while setup is pending (ERRORS E98). The Team page offered nothing else, but the
+    # server did not enforce it: a link for an active colleague let an owner set their
+    # password and authenticator and sign in as them, and one for a disabled admin
+    # re-enabled the account when completed. Recovering an active account is the account
+    # holder's reset, or the host's `tracelet admin reset-totp` (F8.AC8).
+    if target.status is not AdminStatus.PENDING_ENROLLMENT:
+        msg = (
+            "This admin has already finished setting up. A setup link would replace their "
+            "password and authenticator; they can reset their own password instead."
+        )
+        raise AdminNotPending(msg)
     send_email = payload is not None and payload.send_email
     if send_email:
         await _limit_invites(db, principal.admin.id)

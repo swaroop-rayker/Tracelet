@@ -1365,6 +1365,111 @@ async def test_a_fresh_enrollment_link_can_be_reissued(
     assert signed_in.id == uuid.UUID(admin_id)
 
 
+async def test_a_fresh_link_is_refused_once_setup_is_complete(
+    owner: SignedIn,
+    db_client: AsyncClient,
+    integration_settings: Settings,
+    new_client: ClientFactory,
+    totp_clock: TotpClock,
+) -> None:
+    """ERRORS E98. The Team page offers a new setup link only while setup is pending; the
+    server did not enforce it, so an owner could reset a colleague and become them."""
+    invited = await helpers.invite(integration_settings, role=AdminRole.ANALYST)
+    analyst = await helpers.enroll(await new_client(), invited, totp_clock)
+
+    refused = await db_client.post(
+        f"{ADMINS}/{analyst.id}/enrollment-token", headers=owner.headers()
+    )
+
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "ADMIN_NOT_PENDING"
+
+
+async def test_reissuing_a_link_retires_the_earlier_one(
+    owner: SignedIn, db_client: AsyncClient
+) -> None:
+    """ERRORS E98. A link sent to the wrong place must die when a new one is issued."""
+    created = await db_client.post(
+        ADMINS,
+        json={"email": helpers.new_email("invited"), "display_name": "Invited"},
+        headers=owner.headers(),
+    )
+    first = helpers.token_from(created.json()["enrollment_url"])
+    admin_id = created.json()["admin"]["id"]
+    reissued = await db_client.post(
+        f"{ADMINS}/{admin_id}/enrollment-token", headers=owner.headers()
+    )
+    assert reissued.status_code == 201
+
+    stale = await db_client.post(
+        f"{AUTH}/enroll", json={"token": first, "password": STRONG_PASSWORD}
+    )
+    assert stale.status_code == 404
+
+
+@pytest.mark.parametrize("disable", [False, True], ids=["active", "disabled"])
+async def test_a_leftover_owner_issued_link_cannot_take_over_or_re_enable_an_account(
+    owner: SignedIn,
+    db_client: AsyncClient,
+    integration_settings: Settings,
+    new_client: ClientFactory,
+    totp_clock: TotpClock,
+    disable: bool,
+) -> None:
+    """ERRORS E98. A second link issued while setup was pending stayed live after setup
+    finished. Completing it replaced the password and authenticator of an active account,
+    and re-activated a disabled one."""
+    invited = await helpers.invite(integration_settings, role=AdminRole.ANALYST)
+    # Live beside the invitation, as two links could be before E98 ...
+    before_setup = await helpers.seed_enrollment_token(invited.id, created_by=owner.id)
+    analyst = await helpers.enroll(await new_client(), invited, totp_clock)
+    if disable:
+        disabled = await db_client.patch(
+            f"{ADMINS}/{analyst.id}",
+            json={"status": AdminStatus.DISABLED.value},
+            headers=owner.headers(),
+        )
+        assert disabled.status_code == 200
+    # ... and one that outlived any retirement: the account itself must refuse it.
+    after_setup = await helpers.seed_enrollment_token(invited.id, created_by=owner.id)
+
+    for token in (before_setup, after_setup):
+        used = await (await new_client()).post(
+            f"{AUTH}/enroll", json={"token": token, "password": ANOTHER_PASSWORD}
+        )
+        assert used.status_code == 404
+    admin = await helpers.reload_admin(analyst.id)
+    assert admin.status is (AdminStatus.DISABLED if disable else AdminStatus.ACTIVE)
+    login = await (await new_client()).post(
+        f"{AUTH}/login", json={"email": analyst.email, "password": ANOTHER_PASSWORD}
+    )
+    assert login.status_code == 401, "the leftover link must not have set a password"
+    assert "admin.enrollment_refused" in await helpers.audit_actions_for_target(analyst.id)
+
+
+async def test_a_new_reset_link_retires_the_earlier_one(
+    owner: SignedIn, db_client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ERRORS E98. Only the newest reset link is live."""
+
+    async def capture(**kwargs: object) -> telegram.SendResult:
+        chat_id = kwargs["chat_id"]
+        assert isinstance(chat_id, int)
+        return telegram.SendResult(message_id=1, chat_id=chat_id)
+
+    monkeypatch.setattr(telegram, "send_message", capture)
+    await helpers.seed_chat_verification(owner.id, chat_id=424242, code="135790")
+    await db_client.post(
+        f"{AUTH}/telegram/verify/confirm", json={"code": "135790"}, headers=owner.headers()
+    )
+
+    for _ in range(2):
+        response = await db_client.post(f"{AUTH}/reset/request", json={"email": owner.email})
+        assert response.status_code == 202
+
+    assert await helpers.live_reset_token_count(owner.id) == 1
+
+
 async def test_an_unknown_admin_id_is_a_404(owner: SignedIn, db_client: AsyncClient) -> None:
     assert (await db_client.get(f"{ADMINS}/{uuid.uuid4()}")).status_code == 404
     assert (await db_client.get(f"{ADMINS}/not-a-uuid")).status_code == 404

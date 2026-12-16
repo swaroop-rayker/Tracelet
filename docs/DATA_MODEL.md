@@ -204,7 +204,10 @@ would make a database leak considerably worse.
 
 `id bigserial` PK, `admin_id` FK, `token_hash bytea`, `expires_at`, `used_at NULL`,
 `created_by` FK, `created_at`.
-**TTL:** 24 hours.
+**TTL:** 24 hours. **One live link per admin** (ERRORS E98): issuing a link, and completing
+one, spends every other unused link for that admin. A link completes only for a
+`pending_enrollment` admin, or for an `active` one when the host issued it (`created_by`
+NULL: `tracelet admin reset-totp`, E17); never for a `disabled` one.
 
 **Invariant:** single-use and time-limited. **No default password exists anywhere in the
 system** — F8.AC15.
@@ -225,6 +228,9 @@ A separate table from enrolment rather than a `kind` column on one, because the 
 genuinely differ: 24 hours versus 30 minutes, an owner-issued invitation versus a
 self-service request, and a shared table would let an enrollment link reset an established
 account's password. Delivered over Telegram — F8.AC7, ADR-0008.
+
+**One live link per admin** (ERRORS E98): a request spends the earlier unused ones, and a
+completed reset spends the rest.
 
 Same peek-then-consume ordering as enrolment, and for a sharper reason: on a 30-minute
 token, a rejected password used to mean requesting another link and waiting for it.

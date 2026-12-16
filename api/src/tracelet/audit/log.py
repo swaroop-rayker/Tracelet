@@ -65,6 +65,8 @@ class Action:
     ADMIN_STATUS_CHANGED: Final = "admin.status_changed"
     ENROLLMENT_TOKEN_ISSUED: Final = "admin.enrollment_token_issued"
     ENROLLMENT_COMPLETED: Final = "admin.enrollment_completed"
+    # A setup link refused for an account it must not touch (ERRORS E98).
+    ENROLLMENT_REFUSED: Final = "admin.enrollment_refused"
     TELEGRAM_VERIFIED: Final = "admin.telegram_verified"
 
     # the email channel (ADR-0035)
