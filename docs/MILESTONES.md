@@ -31,7 +31,7 @@ then open the PR (CLAUDE.md section 2).
 | M8 | Accuracy hardening and ground truth | M | **[x] done** — merged to `main` 2026-10-09 (#13); 5 of 7 items, S10 not applicable; **carried forward as ongoing labelling** (no code left): 30+ labels across the networks (8 so far, Hubballi: Jio mobile, Airtel Wi-Fi, two with a VPN) and per-source down-weighting, which waits for those labels; F4.AC13 amended as interim targets until about 30 labels (SPEC §11 row 32); accuracy by replay (ADR-0024), development tunnel trust (ADR-0025, row 31); the real-label CI gate passes; CSP 0 in three engines; bugs E76–E77 |
 | M9 | Production hardening and deploy | M | **[x] done** — on the free subdomain (SPEC §11 row 33); every item ticked: load test and drills on the e2-micro, live CSP in three engines, the restore drill (production wiped and rebuilt from a download and the owner's note, every `ip_enc` readable), SC1 walked on production, SC2 from a fresh clone, SC4; ADRs 0026–0032, SPEC rows 35–38, bugs E78–E89, `docs/RUNBOOK.md`; residual R30; "Processing…" for visits not yet inferred; "Manage saved views" in the sidebar. Production runs `4508ed862036` |
 | M9.1 | Purchased domain behind Cloudflare (SPEC §11 row 33) | S | [~] — `soliton.in` bought; split hosts built and checked locally (ADR-0033, M9.2); the real-edge checks wait for the deploy |
-| M9.2 | Split hosts, capture handoff v2, email channel, automated traffic, Cloudflare-only origin, reset (owner-requested 2026-12-15; SPEC §11 rows 41–47; ADR-0033–0039) | L | [~] — built and tested locally; deploy and the security audit to come |
+| M9.2 | Split hosts, capture handoff v2, email channel, automated traffic, Cloudflare-only origin, reset (owner-requested 2026-12-15; SPEC §11 rows 41–47; ADR-0033–0039) | L | [~] — deployed (`784140438d4d`) and audited (E96-E107); M9.1's real-edge checks remain |
 
 **Spikes (run during M0/M1, before the milestones that depend on them):**
 
@@ -1321,7 +1321,12 @@ account channel with verified addresses; automated traffic in its own section of
 - [x] Derivation: a source with nothing to propose says why (edge abroad, no place in the
       operator's name, no PTR or no place code in it)
 - [ ] The real edge: M9.1's checklist, and the enriched share on Indian mobile data (R30)
-- [ ] The security audit the owner asked for, before launch
+- [x] The security audit the owner asked for, before launch (2026-12-16): 11 points against the
+      code and production; fixed and deployed as ERRORS E96-E107 (`784140438d4d`), the VM
+      rebooted onto its pending kernels, SSH through IAP only (RUNBOOK §8). Left to the owner
+      in Cloudflare: minimum TLS 1.2, Always Use HTTPS, DMARC beyond `p=none`, managed
+      robots.txt and Network Error Logging off; the VM's service-account scopes wait for a
+      planned stop (R32)
 
 ## Definition of done — applies to every milestone
 
