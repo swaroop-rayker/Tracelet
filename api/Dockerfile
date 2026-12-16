@@ -114,18 +114,25 @@ COPY alembic.ini ./
 
 # The `local_ca` secret (a release build on a machine that re-signs HTTPS, ADR-0026) is
 # trusted by pip for this one step only: the combined bundle is deleted in the same
-# layer, and the secret itself is never written to one.
+# layer whatever pip does, and the secret itself is never written to one. A failed
+# install fails the build (ERRORS E95: a trailing `; true` once turned it into an image
+# without the application, with the bundle left in /tmp). All three variables point at
+# the bundle: pip 26 follows SSL_CERT_FILE and REQUESTS_CA_BUNDLE, set below to the system
+# bundle, over PIP_CERT (E95).
 RUN --mount=type=cache,target=/root/.cache/pip \
     --mount=type=secret,id=local_ca \
     if [ -s /run/secrets/local_ca ]; then \
         cat /etc/ssl/certs/ca-certificates.crt /run/secrets/local_ca > /tmp/build-ca.pem; \
-        export PIP_CERT=/tmp/build-ca.pem; \
-    fi \
- && pip install --no-cache-dir . \
- && rm -f /tmp/build-ca.pem \
- && for crt in /usr/local/share/ca-certificates/*.crt; do \
-        [ -e "$crt" ] && cat "$crt" >> "$(python -m certifi)"; \
-    done; true
+        export PIP_CERT=/tmp/build-ca.pem SSL_CERT_FILE=/tmp/build-ca.pem \
+               REQUESTS_CA_BUNDLE=/tmp/build-ca.pem; \
+    fi; \
+    pip install --no-cache-dir .; status=$?; \
+    rm -f /tmp/build-ca.pem; \
+    [ "$status" -eq 0 ] || exit "$status"; \
+    for crt in /usr/local/share/ca-certificates/*.crt; do \
+        if [ -e "$crt" ]; then cat "$crt" >> "$(python -m certifi)"; fi; \
+    done; \
+    python -c "import tracelet"
 
 # Non-root. The only writable paths are the three mounted data volumes (the third,
 # /data/fallback, holds the pages Caddy serves when the api cannot answer, ADR-0029).

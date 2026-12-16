@@ -3056,6 +3056,40 @@ dashboard host.
 
 **Related:** F8.AC11, ADR-0033.
 
+
+### E95 — A failed `pip install` produced an api image without the application
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** `tl release` refused `aeb884ba6254`: "trusts the local root
+api/certs/local-tls-inspection.crt, in: /tmp/build-ca.pem". Inspected, the image had no
+`tracelet` package at all (`ModuleNotFoundError`), yet `docker build` had succeeded. Not
+pushed.
+
+**Root cause.** The install step in `api/Dockerfile` was
+`if ...; fi && pip install . && rm -f /tmp/build-ca.pem && for ...; done; true`. The
+trailing `; true` (meant for the `for` loop, whose last `[ -e ] && cat` can be false) made
+the whole step succeed whatever came before it: when `pip install` failed, the bundle was
+never removed and the layer was committed without the application. Every earlier release
+installed cleanly, so it never showed.
+
+Why pip failed: the image sets `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` to the system bundle
+(`ENV`, for the running api), and the step exported only `PIP_CERT` to the bundle with the
+local root. The pip in a refreshed `python:3.13-slim` (26.2) follows the first two over
+`PIP_CERT`, so on a machine that re-signs HTTPS (Norton, E21) every download failed with
+"unable to get local issuer certificate". Reproduced in a bare `python:3.13-slim` with the
+same environment; without the two variables the same pip succeeds.
+
+**Fix.** `PIP_CERT`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` all point at the bundle for
+that one step. `pip install ...; status=$?`, then the bundle is removed unconditionally, then
+`exit $status` on failure; the certifi loop uses `if` rather than `&&`; and the step ends
+with `python -c "import tracelet"`, so an image without the application cannot be built.
+
+**Prevention.** The build fails on a failed install. `tl release`'s check for a local root,
+which caught this, stays: it inspects the image, not the build's exit code.
+
+**Related:** ADR-0026, E21.
+
 ---
 
 Add entries here as bugs are found and fixed. Use the next available `E<n>` identifier and
