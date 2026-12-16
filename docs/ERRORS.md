@@ -3356,6 +3356,30 @@ change that creates a credential is a step-up, not a preference.
 
 ---
 
+### E108 — PR CI broke on two things the local gate does not see
+
+**Status:** Fixed. **Milestone:** M9.2. **Date:** 2026-12-16.
+
+**Symptom.** PR #19's CI failed where `tl verify` was green: the integration job stopped at
+"need the PostgreSQL 16 client" (`pg_dump (PostgreSQL) 18.7`), and mypy reported E99's
+`type: ignore` as unused -- the same mypy 1.20.2 and pydantic 2.14.4 that need it locally.
+
+**Root cause.** The runner image moved its default PostgreSQL client to 18 (`ubuntu-latest`,
+PGDG). The mypy difference was not pinned down; the local tools image and the runner resolve
+the same versions but disagree on that one line. Separately, CI's inline copy of `db/init/01`
+still granted `pg_read_all_stats`, which E105's new test would have failed on next.
+
+**Fix.** A CI step installs `postgresql-client-16` and puts it first on `PATH`; the inline role
+setup drops the grant; the ignore becomes `type: ignore[arg-type, unused-ignore]`, correct in
+both environments.
+
+**Prevention.** Recorded: CI's copy of `db/init` must change with it (the workflow says so), and
+a tool version is not the whole environment.
+
+**Related:** E99, E105, ADR-0022, F14.AC7.
+
+---
+
 Add entries here as bugs are found and fixed. Use the next available `E<n>` identifier and
 the same structure: symptom, root cause, fix, **prevention**.
 

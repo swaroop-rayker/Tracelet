@@ -120,6 +120,17 @@ jobs:
           cache-dependency-path: api/pyproject.toml
       - run: pip install -e ".[dev]"
 
+      # The backup tests run pg_dump and pg_restore against a PostgreSQL 16 server, and
+      # the runner image's default client moved to 18, whose pg_restore emits settings a
+      # 16 server rejects (ERRORS E108). The 16 client from the PGDG repository the image
+      # already carries, first on PATH for every later step.
+      - name: PostgreSQL 16 client
+        working-directory: .
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-16
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+
       # The service container cannot run db/init, so the same extensions and
       # roles are created here. Kept deliberately in step with
       # db/init/01-extensions-and-roles.sh — if they diverge, CI stops testing
@@ -152,7 +163,7 @@ jobs:
             ALTER DEFAULT PRIVILEGES FOR ROLE tracelet_migrate IN SCHEMA public
               GRANT USAGE, SELECT ON SEQUENCES TO tracelet_app, tracelet_maint;
             GRANT SELECT ON TABLE public.spatial_ref_sys TO tracelet_app, tracelet_maint;
-            GRANT pg_read_all_stats TO tracelet_app;
+            -- No pg_read_all_stats: db/init no longer grants it (ERRORS E105).
           SQL
           # db/init/02-restore-check.sh: the restore check's scratch database (ADR-0022).
           psql -h localhost -U tracelet -d tracelet -v ON_ERROR_STOP=1 <<'SQL'
