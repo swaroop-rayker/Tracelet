@@ -1310,9 +1310,11 @@ account channel with verified addresses; automated traffic in its own section of
 - [x] Deploy (RUNBOOK §8a, §8b): the Origin CA certificate, `.env`, Cloudflare settings, Brevo
       (2026-12-15, `97953548c64d`; Full (strict), sign-in, a Brevo send from `soliton.in`)
 - [x] ADR-0038 and ADR-0039 before the code; SPEC §11 rows 46–47
-- [ ] Cloudflare only (ADR-0038): no main site under `cloudflare`, site address = dashboard
-      host, DuckDNS updater removed, GCP firewall to Cloudflare's ranges (RUNBOOK §8)
-- [ ] `tl reset` (ADR-0039) run once on the VM, the final backup copied off the VM
+- [x] Cloudflare only (ADR-0038): no main site under `cloudflare`, site address = dashboard
+      host, DuckDNS updater removed, GCP firewall to Cloudflare's ranges (RUNBOOK §8;
+      2026-12-16: both hosts answer through Cloudflare, the VM's address times out on 80/443)
+- [x] `tl reset` (ADR-0039) run once on the VM (2026-12-15 17:48 UTC), the final backup
+      copied off the VM with a matching SHA-256
 - [x] S8 stands down when routed abroad (ADR-0040, engine m3.5; SPEC §11 row 48)
 - [x] Link dialog: the three alert priorities and the alert time zone show their labels
 - [x] A clean redirect: a blank page and a small privacy link unless the link asks (row 49)

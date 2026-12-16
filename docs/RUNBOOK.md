@@ -259,6 +259,9 @@ gcloud compute instances remove-tags <instance> --zone <zone> --tags http-server
 gcloud compute firewall-rules update allow-https-443 --disabled
 ```
 
+In PowerShell quote a comma list (`"--tags=http-server,https-server"`), or it is split and
+the command changes nothing. Applied 2026-12-16.
+
 `allow-https-443` has no target tag, so it opened 443 on every instance; it is disabled, not
 deleted, so `--no-disabled` restores it. Port 80 stays closed: Cloudflare reaches the origin on
 443 (Full (strict)) and the Origin CA certificate needs no ACME challenge.
