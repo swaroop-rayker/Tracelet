@@ -699,7 +699,15 @@ approval.
 ### 6.6 The map (Leaflet)
 
 - The frame is a Card with `--radius-lg`, the map at 560 px desktop, 420 px tablet and 320 px
-  mobile.
+  mobile. The map container is its own stacking context (`isolation: isolate`) and clips to its
+  frame: Leaflet stacks its panes and controls at z-index 400–1000, and nothing of the map may
+  ever paint over the header, a popover or a dialog (ERRORS E109).
+- It opens on the data: fitted to the shaded areas (each by its largest polygon, so the United
+  States or France do not open on an ocean) and the points, or to India when there are none.
+  It refits for a new layer, period or filter, and when its container is resized until the
+  person has moved it; a theme or cluster-size change keeps their view.
+- The wheel scrolls the page past the map. It zooms the map only once the map has focus (a
+  click or Tab), so scrolling the page never zooms the map out to an empty world.
 - Zoom controls become two stacked `IconButton`s, top-left, `--overlay` with `--shadow-popover`.
   Attribution is 11 px muted at the bottom-right, on `--overlay` at 80 %.
 - The legend is overlaid bottom-left inside the map on `--overlay`.

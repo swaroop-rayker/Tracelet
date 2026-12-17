@@ -3381,6 +3381,55 @@ a tool version is not the whole environment.
 
 ---
 
+### E109 — The Geography map painted over the header and opened on an empty ocean
+
+**Status:** Fixed. **Milestone:** post-M9.2. **Date:** 2026-12-17.
+
+**Symptom.** Reported by the owner from production on 2026-12-16 (dark theme, desktop). On
+Analytics → Geography the map's outlines covered the sticky header, behind the "Analytics /
+Geography" breadcrumb and the search box; the +/− control sat on the breadcrumb; the map seemed
+to spill past its card at the top and right; and the view showed the empty Pacific with the
+Americas and Europe/Africa at the edges instead of the visits. Reproduced locally on both the
+Vite build and the Caddy-served production build, in every theme at 1440, 1024 and 390 px.
+
+**Root cause.** Three things, of which only the first was the suspected one.
+
+1. *No stacking context.* `.map` had `overflow: hidden` but no `z-index` and no `isolation`, so
+   Leaflet's panes (z-index 400–650) and controls (800–1000) stacked in the page's root context,
+   far above `--z-header` (30). Scrolled, the map's top slid under the sticky header and painted
+   over it. Clipping was never the problem: nothing drew outside the card's box. The "spill" at
+   the top and right was the map showing through the header and over the search box.
+2. *The wheel zoomed the map.* Leaflet's `scrollWheelZoom` is on by default and swallows the
+   wheel, so scrolling the page with the pointer over the map stopped scrolling and zoomed the
+   map out to the whole world, which with `worldCopyJump` fills the frame with ocean and
+   repeated continents at the edges. Doing so is also how you scroll the map under the header,
+   so the two symptoms arrived together.
+3. *The opening view was not fitted* on the Countries layer at all (a fixed `[20, 30]` at zoom 2),
+   and on the States layer to the whole extent of every division file drawn. Leaflet measures
+   its container once and follows only window resizes, so a container that changed size
+   without a window resize (a sidebar collapse) kept a stale view. ERRORS E39 records an
+   `invalidateSize()` before the fit; the code never had one.
+
+**Fix.** `.map` is `position: relative; isolation: isolate`, so all of Leaflet stacks inside
+the card. The wheel is off until the map has focus (a click or Tab), then on until it loses
+it. The view is fitted to the shaded areas (each by its largest polygon, so the United States
+and France do not span an ocean) and the points, or to India when there are none, by a pure
+module (`components/map/fit.ts`); only once the container has a size; again for a new layer,
+period or filter but not for a redraw; and again when a `ResizeObserver` reports a new size,
+until the person has moved the map. Isolation rather than a `z-index` on the panes: that would
+mean overriding Leaflet's whole ladder and keeping it below every popover and dialog.
+
+**Prevention.** `components/map/map.test.ts`: `.map` must be an isolated, positioned, clipped
+box (fails on the old stylesheet), both Leaflet hosts must carry `.map`, `VisitMap` keeps the
+wheel off and observes its size, and the fit picks the mainland, unions areas and points, and
+defaults to India. A Playwright sweep against the Caddy build (three themes × three widths)
+asserted the header is topmost where the zoom control passes under it and that the wheel over
+the map scrolls the page.
+
+**Related:** E39, E40, ADR-0017, ADR-0020, DESIGN §6.6, F9.AC5.
+
+---
+
 Add entries here as bugs are found and fixed. Use the next available `E<n>` identifier and
 the same structure: symptom, root cause, fix, **prevention**.
 

@@ -72,6 +72,11 @@
 /* --- the map (DESIGN §6.6, ADR-0017) ----------------------------------------- */
 
 .map {
+  /* Its own stacking context (ERRORS E109). Leaflet stacks its panes and controls at
+     z-index 400-1000, far above the header's --z-header; without this they escape the card
+     and paint over the sticky header, the breadcrumb and the search box on scroll. */
+  position: relative;
+  isolation: isolate;
   width: 100%;
   height: 560px;
   border: 1px solid var(--border);
