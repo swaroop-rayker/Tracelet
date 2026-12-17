@@ -3417,7 +3417,9 @@ and France do not span an ocean) and the points, or to India when there are none
 module (`components/map/fit.ts`); only once the container has a size; again for a new layer,
 period or filter but not for a redraw; and again when a `ResizeObserver` reports a new size,
 until the person has moved the map. Isolation rather than a `z-index` on the panes: that would
-mean overriding Leaflet's whole ladder and keeping it below every popover and dialog.
+mean overriding Leaflet's whole ladder and keeping it below every popover and dialog. The
+geofence editor's map shares `.map`, so it was contained by the same rule; its wheel is now
+also off until it has focus (a drawing tool's first click gives it focus).
 
 **Prevention.** `components/map/map.test.ts`: `.map` must be an isolated, positioned, clipped
 box (fails on the old stylesheet), both Leaflet hosts must carry `.map`, `VisitMap` keeps the
@@ -3427,6 +3429,63 @@ asserted the header is topmost where the zoom control passes under it and that t
 the map scrolls the page.
 
 **Related:** E39, E40, ADR-0017, ADR-0020, DESIGN §6.6, F9.AC5.
+
+---
+
+### E110 — The Geography "Countries" list looked empty beside a long "States" list
+
+**Status:** Fixed. **Milestone:** post-M9.2. **Date:** 2026-12-17.
+
+**Symptom.** Noticed while checking E109. Under the Geography map, "Countries" showed its
+heading and nothing else at the top of its column. With one country, India's row sat half a
+column lower, and its bar was a large dark block about 400 px tall beside "States and
+provinces" (23 rows).
+
+**Root cause.** `.grid-2` stretches both cells to the taller one's height. `.subsection` is a
+grid with the default `align-content: normal`, which stretches its auto rows to fill the cell.
+The slack went to the table, a table hands extra height to its rows, and the single row grew
+to the whole column with its label vertically centred. It shows only when the two lists differ
+a lot in length, which a one-country period always does.
+
+**Fix.** `.subsection { align-content: start }`. Its rows take their content's height and the
+slack stays below the list. This covers every subsection, including the visit detail and
+visitor pages.
+
+**Prevention.** `styles/layout.test.ts` asserts the rule. The E109 screenshot matrix shows
+the two lists top-aligned in all three themes.
+
+**Related:** E109, DESIGN UI-7, F9.AC5.
+
+---
+
+### E111 — Long tables stretched pages to thousands of pixels
+
+**Status:** Fixed. **Milestone:** post-M9.2. **Date:** 2026-12-17.
+
+**Symptom.** Raised by the owner. A survey of every dashboard page at 1440, 1024 and 390 px
+(365-day period, local data) found no page wider than the viewport: E47's `.dt-wrap` already
+scrolled wide tables sideways. The stretching was vertical:
+- the Visits timeline ran to 5,600 px (15,000 at 390), and Automated traffic to 3,000;
+- a chart's "Data" view, once opened, to 14,600 px (365 rows);
+- Mobile networks by state to about 1,000 px, the Geography lists to 760, Inference's "Sources
+  to emitted level" to 760, and Detection's "Rules that fire most" to 540.
+
+**Root cause.** Tables had a width limit but no height limit, so their content set the page's
+height. RankedList had no wrapper at all.
+
+**Fix.** A `TableScroll` primitive wraps every table: `.dt-wrap` gains
+`max-height: var(--table-max-h)` (`min(70vh, 640px)`, a new layout token) and `overflow: auto`.
+Column headers are sticky, and the ranked list's header gets the card's fill. The Visits day
+headings, which stuck under the page header, now stick under the column headers. While the
+box scrolls it is a named region with `tabIndex=0` (WCAG 2.1.1); a short table stays a plain
+box, measured by a `ResizeObserver` that also sees rows added by "Load more". The help
+dialog's key table is left alone: the dialog scrolls as a whole.
+
+**Prevention.** `styles/layout.test.ts` asserts the cap, the sticky headers and the day-heading
+offset, and fails if any `.tsx` renders a `dt` or `ranked` table without `TableScroll`.
+`primitives.test.tsx` asserts a short table renders without a region or a tab stop.
+
+**Related:** E47, E110, DESIGN §5.4, NFR7.AC2.
 
 ---
 

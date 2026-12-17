@@ -474,6 +474,11 @@ uses the compact Alert (5.6) with the trace id and a copy button. **Empty** uses
   table, keeping the existing `<details>` semantics or `aria-expanded`.
 - **Responsive.** Below 768 px, a table either scrolls horizontally with a sticky first column,
   or (for the Visits list) becomes stacked row cards. Each table declares which.
+- **Height.** Every table, including RankedList, the Visits timeline and a chart's "Data" view,
+  sits in `TableScroll`: no taller than `--table-max-h` (`min(70vh, 640px)`), scrolling inside
+  its card on either axis, column headers pinned (the Visits day headings pin under them). A
+  long table never stretches the page. Once it scrolls it is a named region with `tabIndex=0`,
+  so arrow keys scroll it; a short table adds no tab stop (ERRORS E111).
 - Empty and loading are as for Panel.
 
 **RankedList (bar list) — replaces breakdown bar charts (fixes A7, A8)**
@@ -707,7 +712,8 @@ approval.
   It refits for a new layer, period or filter, and when its container is resized until the
   person has moved it; a theme or cluster-size change keeps their view.
 - The wheel scrolls the page past the map. It zooms the map only once the map has focus (a
-  click or Tab), so scrolling the page never zooms the map out to an empty world.
+  click or Tab), so scrolling the page never zooms the map out to an empty world. The same
+  holds for the geofence editor's map (§16), where a drawing tool's first click focuses it.
 - Zoom controls become two stacked `IconButton`s, top-left, `--overlay` with `--shadow-popover`.
   Attribution is 11 px muted at the bottom-right, on `--overlay` at 80 %.
 - The legend is overlaid bottom-left inside the map on `--overlay`.

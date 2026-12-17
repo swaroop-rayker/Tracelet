@@ -28,7 +28,7 @@ import {
 import { init, use as registerModules, type EChartsType } from 'echarts/core';
 import { CanvasRenderer } from 'echarts/renderers';
 import { chartTheme, tableToCsv, type DataTable, type OptionBuilder } from '@/components/chartkit';
-import { Button, cssVars } from '@/components/ui';
+import { Button, cssVars, TableScroll } from '@/components/ui';
 import { palette } from '@/theme';
 
 registerModules([
@@ -163,7 +163,7 @@ export function TableView({
   readonly caption?: ReactNode;
 }): React.JSX.Element {
   return (
-    <div className="dt-wrap">
+    <TableScroll label={typeof caption === 'string' ? caption : 'Chart data'}>
       <table className="dt dt--compact">
         {caption !== undefined && <caption className="sr-only">{caption}</caption>}
         <thead>
@@ -187,6 +187,6 @@ export function TableView({
           ))}
         </tbody>
       </table>
-    </div>
+    </TableScroll>
   );
 }

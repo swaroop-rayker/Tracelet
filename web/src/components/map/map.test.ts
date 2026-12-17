@@ -33,6 +33,13 @@ describe('the map stays inside its card (E109)', () => {
     expect(read(`./${f}`)).toMatch(/className=\{?[^>]*\bmap\b/);
   });
 
+  it('the geofence editor takes the wheel only once it has focus', () => {
+    const source = read('./GeofenceMap.tsx');
+    expect(source).toMatch(/scrollWheelZoom:\s*false/);
+    expect(source).toMatch(/scrollWheelZoom\.enable\(\)/);
+    expect(source).toMatch(/scrollWheelZoom\.disable\(\)/);
+  });
+
   it('the wheel scrolls the page until the map has focus, and a resize refits', () => {
     const source = read('./VisitMap.tsx');
     expect(source).toMatch(/scrollWheelZoom:\s*false/);

@@ -249,7 +249,8 @@
 
 .visits-table .dt__group th {
   position: sticky;
-  top: var(--header-h);
+  /* Inside the table's own scroller (E111): just under the sticky column headers. */
+  top: var(--row-h-compact);
   z-index: 1;
   height: var(--row-h-compact);
   padding: 0 var(--space-3);
@@ -331,6 +332,11 @@
     height: 1px;
     overflow: hidden;
     clip: rect(0, 0, 0, 0);
+  }
+
+  /* No column headers on a phone, so the day heading sticks to the box's top (E111). */
+  .visits-table .dt__group th {
+    top: 0;
   }
 
   .visits-table,
@@ -431,6 +437,10 @@
 
 .subsection {
   display: grid;
+  /* Top-aligned, not stretched: side by side in a grid-2 the shorter list's cell is as tall as
+     its neighbour, and a stretched grid hands the slack to the table, which hands it to its
+     rows -- one country became a 400 px row with its name in the middle (ERRORS E110). */
+  align-content: start;
   gap: var(--space-2);
   margin-top: var(--space-4);
 }

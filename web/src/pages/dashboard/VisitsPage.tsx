@@ -32,6 +32,7 @@ import {
   MenuItem,
   SearchInput,
   SegmentedControl,
+  TableScroll,
 } from '@/components/ui';
 import { VisitDetailBody } from '@/components/visit/VisitDetail';
 import { parseFilters, serializeFilters, withParams } from '@/filters';
@@ -315,7 +316,9 @@ function VisitTable({
     else groups.push({ title, visits: [visit] });
   }
   return (
-    <div className="dt-wrap">
+    <TableScroll
+      label={variant === 'people' ? 'Visits, newest first' : 'Automated visits, newest first'}
+    >
       <table className="dt visits-table">
         <caption className="sr-only">
           {variant === 'people' ? 'Visits, newest first' : 'Automated visits, newest first'}
@@ -353,7 +356,7 @@ function VisitTable({
           ))}
         </tbody>
       </table>
-    </div>
+    </TableScroll>
   );
 }
 
