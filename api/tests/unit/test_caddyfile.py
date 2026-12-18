@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+from tracelet.capture.links_router import RESERVED_SLUGS
 from tracelet.net import CLOUDFLARE_RANGES
 
 
@@ -102,6 +103,23 @@ def test_the_capture_only_snippet_proxies_nothing_but_capture_and_privacy() -> N
     assert proxied == ["/r /r/*", "/privacy"]
     assert "/api" not in snippet
     assert "file_server" not in snippet.split("import fallback_pages")[0]
+
+
+def test_clean_links_exist_on_the_link_host_only_and_skip_the_reserved_names() -> None:
+    """ADR-0042. Beside the dashboard, ``/{slug}`` would shadow the app's own pages."""
+    snippet = _site_block(CADDYFILE, "(capture_only)")
+    assert "rewrite @clean /r/{re.clean.1}" in snippet
+    assert CADDYFILE.count("@clean {") == 1
+    excluded = re.search(r"@clean \{.*?not path ([^\n]+)", snippet, re.DOTALL)
+    assert excluded is not None
+    assert {name.strip("/") for name in excluded.group(1).split()} == RESERVED_SLUGS
+
+
+def test_the_fallback_pages_cover_the_address_each_host_uses() -> None:
+    """Caddy restores the visitor's own address before its error routes run, so the
+    rewrite above does not reach them."""
+    assert 'import fallback_pages "/(?:r/)?"' in _site_block(CADDYFILE, "(capture_only)")
+    assert 'import fallback_pages "/r/"' in _site_block(CADDYFILE, "(full_app)")
 
 
 def test_only_the_direct_profile_has_a_main_site() -> None:

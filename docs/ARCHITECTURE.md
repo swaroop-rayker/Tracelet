@@ -1,7 +1,7 @@
 # ARCHITECTURE — Tracelet
 
 **Status:** approved at Gate 3, 2026-09-25.
-Decisions here are recorded individually in `docs/decisions/ADR-0001` through `ADR-0040`.
+Decisions here are recorded individually in `docs/decisions/ADR-0001` through `ADR-0042`.
 This document says **what the parts are and how data moves between them**. The ADRs say
 **why**. If you change anything in this file, the ADR comes first — CLAUDE.md section 2.
 
@@ -467,7 +467,7 @@ one from the same carrier and browser takes that visit's identity (a fifth read)
   ─────────────────────────────────────────────────────────────────────────────
   EDGE       Behind Cloudflare (ADR-0033): Caddy trusts Cloudflare's ranges for its
              own log; the app still checks X-Tracelet-Peer-IP itself. The link host
-             serves only /r, /r/*, /privacy -- in Caddy and in HostGateMiddleware.
+             serves only /{slug} (rewritten to /r/{slug}, ADR-0042), /r, /r/*, /privacy -- in Caddy and in HostGateMiddleware.
 ```
 
 **The enrichment payload is attacker-controlled.** A client can claim any screen size,

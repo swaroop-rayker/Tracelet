@@ -138,12 +138,14 @@
 # destination an admin stored, so nothing here comes from the request but the slug,
 # and the slug names a file only through the app's own pattern. Not recorded: Caddy
 # has no database. Its access log still shows each one.
+# The argument is what may precede a slug: Caddy hands an error the address as the visitor
+# sent it, so the link host must name its short form here too (ADR-0042).
 (fallback_pages) {
 	handle_errors 502 503 504 {
 		import security_headers
-		@fallback_slug path_regexp fb ^/r/([a-z0-9-]{4,32})/?$
+		@fallback_slug path_regexp fb ^{args[0]}([a-z0-9-]{4,32})/?$
 		@fallback_bare path /r /r/
-		@fallback_other path /r/*
+		@fallback_other path_regexp ^{args[0]}
 		handle @fallback_slug {
 			root * /srv/fallback
 			header Content-Security-Policy "default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
@@ -267,7 +269,7 @@ Disallow: /
 " 200
 	}
 
-	import fallback_pages
+	import fallback_pages "/r/"
 
 	# --- Map boundaries (ADR-0041) --------------------------------------------
 	# Under a content-versioned folder (/geo/<version>/), so cached for a year, unchanged.
@@ -324,6 +326,16 @@ Disallow: /
 		max_size 64KB
 	}
 
+	# Clean links (ADR-0042): /github is /r/github, rewritten here rather than redirected, so
+	# the app knows one capture path. The query is kept. /privacy is the notice and /cdn-cgi
+	# is Cloudflare's; links_router.RESERVED_SLUGS refuses both as slugs.
+	@clean {
+		method GET HEAD
+		path_regexp clean ^/([A-Za-z0-9-]{4,32})/?$
+		not path /privacy /privacy/ /cdn-cgi /cdn-cgi/
+	}
+	rewrite @clean /r/{re.clean.1}
+
 	# The capture page, its POST /r, the no-script marker and the honeypot (ADR-0034).
 	@capture path /r /r/*
 	handle @capture {
@@ -343,7 +355,7 @@ Disallow: /
 " 200
 	}
 
-	import fallback_pages
+	import fallback_pages "/(?:r/)?"
 
 	handle {
 		header Content-Security-Policy "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"

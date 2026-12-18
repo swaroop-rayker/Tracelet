@@ -364,8 +364,8 @@ export default function LinksPage(): React.JSX.Element {
           setError(null);
         }}
       >
-        Its address <span className="t-mono">/r/{archiving?.slug}</span> will answer “not found” at
-        once. Its visits and figures stay; it can still be deleted permanently later.
+        Its address <span className="t-mono">{archiving?.capture_url}</span> will answer “not found”
+        at once. Its visits and figures stay; it can still be deleted permanently later.
       </ConfirmDialog>
 
       {deleting !== null && (
@@ -440,8 +440,8 @@ function CloneDialog({
       <div className="stack">
         <p>
           A new link with the same destination, wait, location question and alert settings, starting
-          with no visits. <span className="t-mono">/r/{link.slug}</span> keeps working and keeps its
-          visits; deactivate or archive it separately when it should stop.
+          with no visits. <span className="t-mono">{link.capture_url}</span> keeps working and keeps
+          its visits; deactivate or archive it separately when it should stop.
         </p>
         <div className="form-grid">
           <Field
@@ -450,7 +450,7 @@ function CloneDialog({
             onChange={setSlug}
             mono
             maxLength={32}
-            hint={`4–32 of a–z, 0–9 and -. The address is ${me.link_base_url}/r/${slug.trim().toLowerCase() || '…'}`}
+            hint={`4–32 of a–z, 0–9 and -. The address is ${me.link_base_url}/${slug.trim().toLowerCase() || '…'}`}
             error={fieldError('slug')}
           />
           <Field
@@ -570,14 +570,14 @@ function LinkDialog({
             onChange={setSlug}
             mono
             maxLength={32}
-            hint={`4–32 of a–z, 0–9 and -. The address is ${me.link_base_url}/r/${slug.trim().toLowerCase() || '…'}`}
+            hint={`4–32 of a–z, 0–9 and -. The address is ${me.link_base_url}/${slug.trim().toLowerCase() || '…'}`}
             error={fieldError('slug')}
           />
         </div>
         {slugChanged && (
           <Alert tone="warn">
-            The old address /r/{existing.slug} stops working at once. To keep it working, use Clone…
-            in the link’s menu instead.
+            The old address {existing.capture_url} stops working at once. To keep it working, use
+            Clone… in the link’s menu instead.
           </Alert>
         )}
         <Field
