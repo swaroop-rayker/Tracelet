@@ -356,9 +356,9 @@ by Cloudflare, not by curl):
 ```bash
 curl -vk --resolve go.soliton.in:443:127.0.0.1 https://go.soliton.in/r/<slug> -o /dev/null
 curl -vk --resolve tracelet.soliton.in:443:127.0.0.1 https://tracelet.soliton.in/ -o /dev/null
-curl -sk --resolve go.soliton.in:443:127.0.0.1 https://go.soliton.in/login -o /dev/null -w '%{http_code}\n'   # 404
+curl -sk --resolve go.soliton.in:443:127.0.0.1 https://go.soliton.in/login -o /dev/null -w '%{http_code}\n'   # 404 (no such link)
 ```
-Then from anywhere: `https://go.soliton.in/r/<slug>` redirects and its visit shows a CF colo;
+Then from anywhere: `https://go.soliton.in/<slug>` and `https://go.soliton.in/r/<slug>` redirect and its visit shows a CF colo;
 `https://tracelet.soliton.in` signs in. Change share links to the new host as they are reposted.
 
 **6. Post-quantum check** (ADR-0036; any OpenSSL 3.5 client, e.g. the api container):

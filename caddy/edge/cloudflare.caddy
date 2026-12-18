@@ -33,7 +33,7 @@
 	}
 }
 
-# Capture only: /r, /r/*, /privacy. Everything else is a 404.
+# Capture only: /<slug> (ADR-0042), /r, /r/*, /privacy. Everything else is a 404.
 {$TRACELET_LINK_HOST:go.invalid} {
 	tls /etc/caddy/origin/origin.pem /etc/caddy/origin/origin.key
 	import cloudflare_gate

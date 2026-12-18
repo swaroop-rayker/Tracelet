@@ -56,6 +56,9 @@ The tracking link. **Returns 200 `text/html`, never a 3xx** (F2.AC1) — a 302 o
 collection opportunity and is the pattern Safe Browsing classifies as an open
 redirector (B4).
 
+**`GET /{slug}` on the link host** — the same, rewritten by Caddy with the query kept
+(ADR-0042). Not on the main site or the dashboard host, where it would shadow the app.
+
 **`GET /r` and `GET /r/`** — the same, through the **default link** (F1.AC3 as amended). Both
 spellings answer directly, never with a slash redirect. With no default, or an inactive one,
 the answer is the same 404 as an unknown slug. It is not a fallback: a bad slug is still a
@@ -432,11 +435,12 @@ header, or path** (F1.AC7, F13.AC3).
 
 ### 6.1 As shipped in M2
 
-* **Responses** carry `capture_url` (the full `/r/{slug}` address) and `visit_count`.
+* **Responses** carry `capture_url` (the full share address: `https://<link host>/{slug}`, or
+  `/r/{slug}` on the main site when there is no link host, ADR-0042) and `visit_count`.
   `GET /api/v1/links` hides archived links unless `include_archived=true`.
 * **Slugs are normalised to lower case** before they are validated, matching the capture
   path, which accepts any case (docs/ERRORS.md E24). A slug differing only in case is a
-  duplicate.
+  duplicate. `privacy` and `cdn-cgi` are reserved (422).
 * **Destination rejections** carry a field-level code: `NOT_HTTPS`, `CREDENTIALS_IN_URL`,
   `NO_HOST`, `TOO_LONG`, `SELF_REFERENCE` (a destination on this site would loop back into
   the capture surface), `UNRESOLVABLE`, `NOT_PUBLIC`. *Every* resolved address must be

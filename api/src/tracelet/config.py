@@ -221,8 +221,9 @@ class Settings(BaseSettings):
 
     @property
     def link_base_url(self) -> str:
-        """Where a share URL points (ADR-0033): the link host, else the main site."""
-        return f"https://{self.link_host}" if self.link_host else self.public_base_url
+        """What a slug is appended to in a share URL: the link host itself, where Caddy
+        takes ``/{slug}`` (ADR-0042), else ``/r`` on the main site, beside the dashboard."""
+        return f"https://{self.link_host}" if self.link_host else f"{self.public_base_url}/r"
 
     @property
     def dashboard_base_url(self) -> str:

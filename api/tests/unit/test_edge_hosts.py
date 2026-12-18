@@ -23,7 +23,7 @@ from tracelet.middleware import HostGateMiddleware, link_host_allows
 
 def test_without_the_new_hosts_everything_is_the_site_address() -> None:
     settings = Settings(site_address="tracelet.example.com")
-    assert settings.link_base_url == "https://tracelet.example.com"
+    assert settings.link_base_url == "https://tracelet.example.com/r"
     assert settings.dashboard_base_url == "https://tracelet.example.com"
     assert settings.dashboard_hosts == frozenset({"tracelet.example.com"})
     assert settings.own_hosts == frozenset({"tracelet.example.com"})

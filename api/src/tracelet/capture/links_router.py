@@ -19,11 +19,11 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
-from typing import Annotated, Literal
+from typing import Annotated, Final, Literal
 
 import structlog
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response, status
-from pydantic import BaseModel, BeforeValidator, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, StringConstraints
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 
@@ -66,8 +66,19 @@ router = APIRouter(
 )
 
 
+# Addresses the link host already answers at ``/{name}`` (ADR-0042): the privacy notice, and
+# Cloudflare's own path. The Caddyfile's @clean matcher leaves out the same two.
+RESERVED_SLUGS: Final = frozenset({"privacy", "cdn-cgi"})
+
+
 def _normalise_slug(value: object) -> object:
     return value.strip().lower() if isinstance(value, str) else value
+
+
+def _not_reserved(value: str) -> str:
+    if value in RESERVED_SLUGS:
+        raise ValueError(f"{value} is reserved: the link host already uses that address")
+    return value
 
 
 # Lowercased BEFORE the pattern is checked. StringConstraints(to_lower=True, pattern=...)
@@ -78,6 +89,7 @@ Slug = Annotated[
     str,
     BeforeValidator(_normalise_slug),
     StringConstraints(pattern=r"^[a-z0-9-]{4,32}$"),
+    AfterValidator(_not_reserved),
 ]
 Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 Destination = Annotated[str, StringConstraints(min_length=1, max_length=2048)]
@@ -148,7 +160,7 @@ def _out(link: Link, base_url: str, visit_count: int) -> LinkOut:
         slug=link.slug,
         label=link.label,
         destination_url=link.destination_url,
-        capture_url=f"{base_url}/r/{link.slug}",
+        capture_url=f"{base_url}/{link.slug}",
         is_active=link.is_active,
         is_default=link.is_default,
         notify_policy=NotifyPolicy.model_validate(link.notify_policy),

@@ -36,7 +36,8 @@ def link_host_allows(path: str) -> bool:
 class HostGateMiddleware:
     """The link host serves the capture surface and nothing else (ADR-0033).
 
-    Caddy already routes only ``/r*`` and ``/privacy`` for that host; this is the same rule
+    Caddy already routes only ``/r*`` and ``/privacy`` for that host, having rewritten a clean
+    ``/{slug}`` to ``/r/{slug}`` before it gets here (ADR-0042); this is the same rule
     in the application, so a routing mistake at the edge cannot expose the admin API on
     the host every visitor sees. A plain ASGI middleware, not ``BaseHTTPMiddleware``: it
     sits in front of every capture, and costs one dictionary lookup.

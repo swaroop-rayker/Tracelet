@@ -100,6 +100,9 @@ async def test_a_slug_is_normalised_to_lower_case(owner: SignedIn) -> None:
         ({"slug": "ab"}, "slug"),
         ({"slug": "has space"}, "slug"),
         ({"slug": "a" * 33}, "slug"),
+        # The link host answers these itself (ADR-0042).
+        ({"slug": "Privacy"}, "slug"),
+        ({"slug": "cdn-cgi"}, "slug"),
         ({"destination_url": "http://example.com/"}, "destination_url"),
         ({"destination_url": "https://user:pw@example.com/"}, "destination_url"),
         ({"interstitial_ms": 299}, "interstitial_ms"),
