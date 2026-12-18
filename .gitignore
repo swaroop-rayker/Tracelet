@@ -82,3 +82,11 @@ qa/out/
 # Load test summaries (loadtest/capture.js).
 loadtest/out/*
 !loadtest/out/.gitkeep
+
+# Boundary build inputs (ADR-0041): downloaded, never committed.
+/.geo-sources/
+
+# Boundary tiers (ADR-0041): only the Brotli files are committed; the plain JSON and gzip
+# copies are written from them (scripts/expand-boundaries.mjs, the image build, the dev server).
+/web/public/geo/**/*.json
+/web/public/geo/**/*.json.gz

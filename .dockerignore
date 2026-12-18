@@ -30,3 +30,6 @@ backups/
 *.log
 scratch/
 tmp/
+
+# Boundary build inputs (ADR-0041): gigabytes, never part of an image.
+.geo-sources/

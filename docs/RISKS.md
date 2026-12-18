@@ -38,6 +38,7 @@ Severity is `impact × likelihood` at the time of writing, reassessed after each
 | R31 | The Cloudflare hosts can be reached directly at the origin, bypassing Cloudflare's WAF | Low | Mitigated twice: the GCP firewall admits Cloudflare's ranges only (ADR-0038), and Caddy answers any other peer with a 404 (ADR-0033); Authenticated Origin Pulls is the next step |
 | R32 | The VM's address is ephemeral; Cloudflare's DNS records do not follow it | Low | Accepted 2026-12-15: reboot, never stop and start; fix the two records by hand if it happens (RUNBOOK §8a) |
 | R33 | Email depends on one free provider (Brevo, 300 a day) and an API key on the VM | Low | Accepted: Telegram stays as the other channel; failures are recorded and shown (ADR-0035) |
+| R34 | The close-tier coastline is OpenStreetMap data under ODbL, and its source is not versioned upstream | Low | Mitigated: credited on the map, the derived files published under ODbL, the input pinned by SHA-256 (ADR-0041) |
 
 ---
 
@@ -352,6 +353,24 @@ the network targets. **The gate itself is a point comparison**, and at this size
 country miss is 96.7 % of 30, under a 99.5 % target. That is deliberate (a wrong strict
 country is the error ADR-0005 forbids), and SPEC §11 row 30 has the targets re-set from
 data in the amendment that follows the first real labels.
+
+---
+
+## R34 — The close-tier coastline is OpenStreetMap data under ODbL · LOW
+
+**Found 2026-12-18 (ADR-0041).** The geofence editor's zoom 8 and 9 draw OpenStreetMap's
+coastline. ODbL 1.0 requires two things:
+- **Attribution** where the data is shown: "© OpenStreetMap contributors", on the editor's map.
+- **Share-alike** for a derived database that is publicly used: the close-tier files are one,
+  and the repository is public. They are published under ODbL; Natural Earth (public domain)
+  and the code's own licence are unaffected.
+
+osmdata.openstreetmap.de regenerates the file daily with no versioned archive, so a rebuild
+can never fetch the same input twice. The build pins the file it used by SHA-256 and refuses
+another; a new download is a deliberate change, reviewed like any other.
+
+**Watch:** the attribution must stay on any map that draws the close tier, and a new map
+that reuses these files needs it too.
 
 ---
 

@@ -269,6 +269,19 @@ Disallow: /
 
 	import fallback_pages
 
+	# --- Map boundaries (ADR-0041) --------------------------------------------
+	# Under a content-versioned folder (/geo/<version>/), so cached for a year, unchanged.
+	# The build writes each file with .br and .gz beside it, served as they are rather than
+	# compressed again per request. A missing file is a 404, never the SPA's index.html: a
+	# map that cannot load a tier keeps the one it has.
+	handle /geo/* {
+		root * /srv
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server {
+			precompressed br gzip
+		}
+	}
+
 	# --- Single-page application --------------------------------------------
 	handle {
 		# The SPA is built by Vite to external JS and CSS with no inline script,
@@ -294,10 +307,6 @@ Disallow: /
 		@index path /index.html /
 		header @index Cache-Control "no-cache"
 
-		# Map outlines (ADR-0017): unhashed names, so cached for a day rather than
-		# forever. They change only when the build script is re-run.
-		@geo path /geo/*
-		header @geo Cache-Control "public, max-age=86400"
 	}
 
 	import access_log

@@ -8,6 +8,7 @@
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { sharedWeight } from './ink';
 import { fitBox, fitKey, INDIA, mainBox, type Box } from './fit';
 
 const read = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8');
@@ -31,6 +32,22 @@ describe('the map stays inside its card (E109)', () => {
 
   it.each(['VisitMap.tsx', 'GeofenceMap.tsx'])('%s hosts Leaflet in a .map container', (f) => {
     expect(read(`./${f}`)).toMatch(/className=\{?[^>]*\bmap\b/);
+  });
+
+  it('the canvases above the areas let clicks and hovers through (E112)', () => {
+    // A canvas takes every pointer event over its whole extent: without this, no country could
+    // be opened and no state picked. Every pane drawn over the areas must be listed.
+    const free = /((?:\.map \.leaflet-[\w-]+-pane canvas,?\s*)+)\{\s*pointer-events:\s*none;/.exec(
+      data,
+    );
+    const listed = [...(free?.[1] ?? '').matchAll(/\.leaflet-([\w-]+)-pane/g)].map((m) => m[1]);
+    const panes = ['VisitMap.tsx', 'GeofenceMap.tsx'].flatMap((f) =>
+      [...read(`./${f}`).matchAll(/const (?:LINES?|HIGHLIGHT)_PANE = '([\w-]+)'/g)].map(
+        (m) => m[1],
+      ),
+    );
+    expect(panes).toHaveLength(4);
+    expect(listed.sort()).toEqual(panes.sort());
   });
 
   it('the geofence editor takes the wheel only once it has focus', () => {
@@ -61,6 +78,18 @@ function square(west: number, south: number, east: number, north: number): numbe
     [west, south],
   ];
 }
+
+describe('a border drawn once looks as it did drawn twice (E112)', () => {
+  it.each([
+    [0.5, 1],
+    [0.75, 1],
+    [0.5, 0.8],
+  ])('width %d at opacity %d', (weight, opacity) => {
+    const twice = 1 - (1 - (weight * opacity) / 2) ** 2;
+    expect((sharedWeight(weight, opacity) * opacity) / 2).toBeCloseTo(twice);
+    expect(sharedWeight(weight, opacity)).toBeLessThan(2 * weight);
+  });
+});
 
 describe('where the map opens (E109)', () => {
   it('opens on India when nothing is placed', () => {

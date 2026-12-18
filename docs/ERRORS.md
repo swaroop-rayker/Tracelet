@@ -3489,6 +3489,68 @@ offset, and fails if any `.tsx` renders a `dt` or `ranked` table without `TableS
 
 ---
 
+### E112 — Map coastlines were jagged, doubled and spiky, and small countries vanished
+
+**Status:** Fixed. **Milestone:** post-M9.2. **Date:** 2026-12-18.
+
+**Symptom.** Reported by the owner (2026-12-17, the geofence editor):
+- the Philippines' islands drawn as crude triangles and shards;
+- doubled lines and slivers along the Kerala and Karnataka coast;
+- spikes and long straight segments around Sri Lanka and the Palk Strait;
+- near Mangaluru at zoom 9, a coast of a few straight lines with a spike at the river mouth.
+
+Measured while diagnosing:
+- 928 of the world file's 2,437 rings were triangles, and its median segment was 16.6 km;
+- eight countries were missing altogether (Monaco, Macau, Nauru, Tuvalu, Tokelau, Anguilla,
+  Bermuda, the US Minor Outlying Islands);
+- opening Russia, the US, Fiji, Kiribati or New Zealand fitted the editor to the whole world.
+
+**Root cause.** The owner's hypothesis (over-simplification, mismatched layers, no detail on
+zoom) was right on all three counts, and the data showed three more causes:
+1. **Over-simplified.** `build-boundaries.mjs` ran Douglas-Peucker at 0.05° on countries
+   (about 5.5 km) and then rounded to 0.01°. A ring was kept while it had four positions, so
+   islands became triangles rather than disappearing. A country whose every part collapsed was
+   dropped, which is how the eight vanished.
+2. **Two geometries for one coast.** Countries and divisions were simplified separately, ring
+   by ring, with no shared edges, and drawn over each other: the editor stroked the coast
+   twice, the Geography map three times. Even unsimplified, Natural Earth's country file is a
+   thinned copy of its division file (its vertices are 99 % a subset).
+3. **One detail level from zoom 1 to 9.** At zoom 9 a pixel is about 300 m; Natural Earth's own
+   coast near Mangaluru has a vertex every 1.7 km (median), 5 km at the 90th percentile.
+4. Rounding after simplification left self-intersections and spikes that nothing repaired.
+5. Leaflet snaps every vertex to a whole CSS pixel, which steps two device pixels on a 2x screen.
+6. Natural Earth splits countries at 180°, so their bounds spanned the world.
+
+**Fix.** ADR-0041: the boundaries are rebuilt from full-resolution sources into one topology
+and four tiers.
+- **One topology.** Divisions and point-of-view countries are cut into a flat mosaic. A
+  country's coast comes from its divisions, and the disputed areas follow India's point of
+  view exactly as before.
+- **Simplified after the topology is built.** Weighted Visvalingam in Web Mercator, about one
+  pixel of error at each tier's deepest zoom. Islands under the visible size are left out,
+  never drawn as triangles; a feature's last part is never dropped.
+- **Four tiers.** A light world (zoom 1–2), world (3–4), country (5–7) and close (8–9 in the
+  editor). The close tier takes OpenStreetMap's coastline and keeps Natural Earth's borders.
+- **Drawing.** Areas are filled without a stroke, and every coast and border is drawn once,
+  from fractional (not whole-pixel) positions, on one canvas per pane. A canvas takes every
+  pointer event over its whole extent, so while building this no country could be opened and
+  no state picked until the line and outline canvases were set to `pointer-events: none`.
+- **180°.** Far-side parts are stored shifted by 360°, with copies drawn across the seam.
+- **IDs.** Every M5 ID is frozen in a fixture.
+
+**Prevention.** `components/map/boundaries.test.ts`:
+- every M5 country code and every division's country, code and name is drawn;
+- the line-ownership and view rules;
+- no visible triangles;
+- the world tier at or under the old payload, and every country tier under 300 KB compressed.
+
+`map.test.ts` fails if a canvas pane above the areas can take clicks. The build itself refuses
+a missing ID, or a Natural Earth or OpenStreetMap file other than the pinned one.
+
+**Related:** ADR-0041, ADR-0017, ADR-0020, E39, E109, F9.AC5, F6.AC1.
+
+---
+
 Add entries here as bugs are found and fixed. Use the next available `E<n>` identifier and
 the same structure: symptom, root cause, fix, **prevention**.
 

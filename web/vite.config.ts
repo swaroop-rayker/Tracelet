@@ -1,8 +1,44 @@
-import type { ProxyOptions } from 'vite';
+import type { Plugin, ProxyOptions } from 'vite';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
+import { brotliDecompressSync } from 'node:zlib';
+
+/**
+ * Dev only: the boundary tiers (ADR-0041), from the plain JSON if it has been written, else
+ * decompressed from the committed Brotli. The image build writes the plain files instead
+ * (scripts/expand-boundaries.mjs).
+ */
+function boundaryFiles(): Plugin {
+  return {
+    name: 'tracelet-boundary-files',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const path = (req.url ?? '').split('?')[0] ?? '';
+        if (!path.startsWith('/geo/') || !path.endsWith('.json') || path.includes('..')) {
+          next();
+          return;
+        }
+        const file = fileURLToPath(new URL(`./public${path}`, import.meta.url));
+        // Served here rather than as a public file: Vite lists public files when it starts,
+        // and a boundary build writes new ones under a new version.
+        const body = existsSync(file)
+          ? readFileSync(file)
+          : existsSync(`${file}.br`)
+            ? brotliDecompressSync(readFileSync(`${file}.br`))
+            : null;
+        if (body === null) {
+          next();
+          return;
+        }
+        res.setHeader('Content-Type', 'application/json');
+        res.end(body);
+      });
+    },
+  };
+}
 
 /**
  * Where the dev server sends API calls.
@@ -29,7 +65,7 @@ function apiProxy(mode: string): Record<string, ProxyOptions> {
 // Built to static assets at image-build time and served by Caddy.
 // There is no Node runtime in production (F14.AC4, ADR-0003).
 export default defineConfig(({ mode }) => ({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), boundaryFiles()],
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },

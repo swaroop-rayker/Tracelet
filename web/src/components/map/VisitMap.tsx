@@ -28,57 +28,32 @@
  */
 
 import 'leaflet/dist/leaflet.css';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import type { Geo } from '@/api/schemas';
 import { escapeHtml } from '@/components/chartkit';
 import { Alert, Legend, type Swatch } from '@/components/ui';
 import { count, countryName } from '@/format';
 import { palette, type Palette } from '@/theme';
+import {
+  acrossTheSeam,
+  COUNTRY_FROM,
+  countriesIn,
+  countryDraws,
+  prefetchWorld,
+  worldDraws,
+  type CountryFeature,
+  type LineProps,
+} from './boundaries';
+import { areaLayer, canvasFor, lineLayer, outlineLayer } from './crisp';
 import { fitBox, fitKey, INDIA, mainBox, type Box } from './fit';
+import { sharedWeight } from './ink';
+import { useBoundaries, type View } from './useBoundaries';
 
 export type Layer = 'countries' | 'admin1';
 
-/** Features carry `{code, name}` (countries) or `{country, code, name}` (divisions). */
-type Boundaries = GeoJSON.FeatureCollection;
-
-/** Our own static file, but still proven before Leaflet is handed it. */
-function isBoundaries(value: unknown): value is Boundaries {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    (value as { type?: unknown }).type === 'FeatureCollection' &&
-    Array.isArray((value as { features?: unknown }).features)
-  );
-}
-
-const cache = new Map<string, Promise<unknown>>();
-
-function fetchJson(path: string): Promise<unknown> {
-  let pending = cache.get(path);
-  if (pending === undefined) {
-    pending = fetch(path).then(async (response) => {
-      if (!response.ok) throw new Error(`${path}: ${String(response.status)}`);
-      return (await response.json()) as unknown;
-    });
-    pending.catch(() => cache.delete(path));
-    cache.set(path, pending);
-  }
-  return pending;
-}
-
-async function boundaries(path: string): Promise<Boundaries> {
-  const body = await fetchJson(path);
-  if (!isBoundaries(body)) throw new Error(`${path}: malformed`);
-  return body;
-}
-
-/** The countries that have a divisions file, and how many divisions each. */
-async function divisionIndex(): Promise<Readonly<Record<string, number>>> {
-  const body = await fetchJson('/geo/admin1/index.json');
-  if (typeof body !== 'object' || body === null) throw new Error('admin1 index malformed');
-  return body as Record<string, number>;
-}
+// The visit map opens zoomed in: both world tiers, fetched while the page waits for its data.
+prefetchWorld(['low', 'world']);
 
 /** Five classes by count, so the legend can state each range as numbers. */
 function classes(values: readonly number[]): number[] {
@@ -88,6 +63,12 @@ function classes(values: readonly number[]): number[] {
 }
 
 const POINTS_PANE = 'visit-points';
+/** Coasts and borders, each drawn once, over the areas (which have no stroke). */
+const LINES_PANE = 'visit-lines';
+/** Hover and selection outlines, over the lines and under the points. */
+const HIGHLIGHT_PANE = 'visit-highlight';
+
+type Areas = GeoJSON.Polygon | GeoJSON.MultiPolygon;
 
 /** How a fit is applied: never zoomed past the outlines' faithful range, never animated. */
 const FIT: L.FitBoundsOptions = { maxZoom: 6, padding: [16, 16], animate: false };
@@ -130,13 +111,15 @@ export default function VisitMap({
 }): React.JSX.Element {
   const element = useRef<HTMLDivElement | null>(null);
   const map = useRef<L.Map | null>(null);
+  const [instance, setInstance] = useState<L.Map | null>(null);
+  // The selected area's key, kept across redraws (a new tier, a new theme).
+  const selectedKey = useRef<string | null>(null);
   // The view the map should show, what it was fitted for, and whether the person has since
   // moved it (then a resize keeps their view rather than refitting).
   const target = useRef<Box>(INDIA);
   const fittedFor = useRef<string | null>(null);
   const touched = useRef(false);
   const [themeTick, setThemeTick] = useState(0);
-  const [boundaryError, setBoundaryError] = useState<string | null>(null);
   const [undrawn, setUndrawn] = useState<readonly string[]>([]);
   // Read through a ref, so a new callback each render does not redraw the map.
   const onAreaRef = useRef(onArea);
@@ -149,6 +132,24 @@ export default function VisitMap({
     return new Map(data.admin1.map((a) => [stateKey(a.country_code, a.admin1), a.count]));
   }, [data, layer]);
   const steps = useMemo(() => classes([...counts.values()]), [counts]);
+
+  // Countries whose divisions are shaded need their own tier at every zoom; from zoom 5 every
+  // country in view is drawn from its own tier too (ADR-0041).
+  const divisionCountries = useMemo(
+    () => (layer === 'admin1' ? [...new Set(data.admin1.map((a) => a.country_code))].sort() : []),
+    [data, layer],
+  );
+  const want = useCallback(
+    (view: View) => [
+      ...divisionCountries,
+      ...(view.zoom >= COUNTRY_FROM ? countriesIn(view.box) : []),
+    ],
+    [divisionCountries],
+  );
+  const { world, tiers, error } = useBoundaries(instance, want, divisionCountries.join());
+  const boundaryError = error
+    ? 'Boundaries could not be loaded; the tables below have every figure.'
+    : null;
 
   useEffect(() => {
     const container = element.current;
@@ -191,7 +192,10 @@ export default function VisitMap({
     // Points live in their own pane above the shapes, so an area brought to the front
     // by a hover or a click never covers them.
     instance.createPane(POINTS_PANE).style.zIndex = '450';
+    instance.createPane(LINES_PANE).style.zIndex = '410';
+    instance.createPane(HIGHLIGHT_PANE).style.zIndex = '420';
     map.current = instance;
+    setInstance(instance);
     const onTheme = (): void => {
       setThemeTick((n) => n + 1);
     };
@@ -204,47 +208,68 @@ export default function VisitMap({
       }
       instance.remove();
       map.current = null;
+      setInstance(null);
     };
   }, []);
 
   useEffect(() => {
     const instance = map.current;
-    if (instance === null) return undefined;
+    if (instance === null || world === null) return undefined;
     const p = palette();
     const group = L.layerGroup().addTo(instance);
-    // Read through a function: the cleanup sets it from another closure, which TypeScript's
-    // narrowing cannot see -- a plain check reads as "always false" after the first one.
-    const run = { cancelled: false };
-    const stale = (): boolean => run.cancelled;
+    const highlights = L.layerGroup().addTo(instance);
+    const tiered = new Set(tiers.keys());
+    const shaded = new Set(divisionCountries);
 
     // Hover brightens an area's border; a click selects it with a bold outline that stays
-    // until the map background is clicked or Escape is pressed.
-    const hover: L.PathOptions = { color: p.text, weight: 1.5, opacity: 1 };
-    const chosen: L.PathOptions = { color: p.text, weight: 3, opacity: 1 };
-    let selected: { readonly shape: L.Path; readonly reset: () => void } | null = null;
-    const clear = (): void => {
-      selected?.reset();
-      selected = null;
+    // until the map background is clicked or Escape is pressed. Both are outlines drawn over
+    // the boundary lines, from the area's own geometry.
+    const fillPane = canvasFor(instance, 'overlayPane');
+    const linePane = canvasFor(instance, LINES_PANE);
+    const hoverStyle: L.PolylineOptions = {
+      color: p.text,
+      weight: 1.5,
+      opacity: 1,
+      pane: HIGHLIGHT_PANE,
+      renderer: canvasFor(instance, HIGHLIGHT_PANE),
     };
-    const highlightable = (owner: () => L.GeoJSON, shape: L.Layer): void => {
-      if (!(shape instanceof L.Path)) return;
-      const reset = (): void => {
-        owner().resetStyle(shape);
-      };
+    const chosenStyle: L.PolylineOptions = {
+      color: p.text,
+      weight: 3,
+      opacity: 1,
+      pane: HIGHLIGHT_PANE,
+      renderer: canvasFor(instance, HIGHLIGHT_PANE),
+    };
+    let selected: { readonly key: string; readonly outline: L.Layer } | null = null;
+    let hovered: L.Layer | null = null;
+    const unhover = (): void => {
+      if (hovered !== null) highlights.removeLayer(hovered);
+      hovered = null;
+    };
+    const clear = (): void => {
+      if (selected !== null) highlights.removeLayer(selected.outline);
+      selected = null;
+      selectedKey.current = null;
+    };
+    const select = (key: string, geometry: Areas): void => {
+      clear();
+      unhover();
+      selected = { key, outline: outlineLayer(geometry, chosenStyle).addTo(highlights) };
+      selectedKey.current = key;
+    };
+    const geometryByKey = new Map<string, Areas>();
+    const highlightable = (shape: L.Polygon, key: string, geometry: Areas): void => {
+      geometryByKey.set(key, geometry);
       shape.on('mouseover', () => {
-        if (selected?.shape !== shape) shape.setStyle(hover);
-        shape.bringToFront();
+        if (selected?.key === key) return;
+        unhover();
+        hovered = outlineLayer(geometry, hoverStyle).addTo(highlights);
       });
-      shape.on('mouseout', () => {
-        if (selected?.shape !== shape) reset();
-      });
+      shape.on('mouseout', unhover);
       shape.on('click', (event: L.LeafletMouseEvent) => {
         L.DomEvent.stopPropagation(event);
-        if (selected?.shape === shape) return;
-        clear();
-        selected = { shape, reset };
-        shape.setStyle(chosen);
-        shape.bringToFront();
+        if (selected?.key === key) return;
+        select(key, geometry);
       });
     };
     const onKey = (event: L.LeafletKeyboardEvent): void => {
@@ -266,123 +291,141 @@ export default function VisitMap({
       if (box !== null) areas.set(key, box);
     };
 
-    const draw = async (): Promise<void> => {
-      const countries = await boundaries('/geo/countries.json');
-      if (stale()) return;
-      if (layer === 'countries') {
-        const shapes: L.GeoJSON = L.geoJSON(countries, {
-          // The same border the state layer draws over its divisions: `shade`'s own border
-          // colour is the land's neighbour on the dark themes, so unvisited countries ran
-          // together into one grey mass.
-          style: (feature) => ({
-            ...shade(countryCount(feature, counts), steps, p),
-            color: p.muted,
-            weight: 0.6,
-            opacity: 0.8,
-          }),
-          onEachFeature: (feature, shape) => {
-            const n = countryCount(feature, counts);
-            shape.bindTooltip(tip(featureName(feature), n), { sticky: true });
-            highlightable(() => shapes, shape);
-            const code = props(feature).code;
-            if (code !== undefined) pickable(shape, 'country', code);
-            if (code !== undefined && n > 0) placed(code, feature.geometry);
-          },
-        }).addTo(group);
-        setUndrawn([]);
-      } else {
-        const index = await divisionIndex();
-        const wanted = [...new Set(data.admin1.map((a) => a.country_code))].filter(
-          (c) => index[c] !== undefined,
-        );
-        const files = await Promise.all(wanted.map((c) => boundaries(`/geo/admin1/${c}.json`)));
-        if (stale()) return;
-        // Land first, so countries without divisions on the map still read as land.
-        L.geoJSON(countries, {
-          style: () => shade(0, steps, p),
-          interactive: false,
-        }).addTo(group);
-        const drawn = new Set<string>();
-        for (const file of files) {
-          const layerShapes: L.GeoJSON = L.geoJSON(file, {
-            // Every division keeps a border, so neighbours in the same shading band
-            // still read as separate states rather than one merged region.
-            style: (feature) => ({
-              ...shade(divisionCount(feature, counts), steps, p),
-              color: p.muted,
-              weight: 0.5,
-              opacity: 0.8,
-            }),
-            onEachFeature: (feature, shape) => {
-              const n = divisionCount(feature, counts);
-              if (n > 0) drawn.add(divisionKey(feature));
-              shape.bindTooltip(tip(featureName(feature), n), { sticky: true });
-              highlightable(() => layerShapes, shape);
-              if (n > 0) {
-                pickable(shape, 'admin1', divisionKey(feature));
-                placed(divisionKey(feature), feature.geometry);
-              }
-            },
-          }).addTo(group);
-        }
-        // No division drawn (none has an outline): fit to the visited countries instead.
-        if (areas.size === 0) {
-          const visited = new Set(data.countries.map((c) => c.country_code));
-          for (const feature of countries.features) {
-            const code = props(feature).code;
-            if (code !== undefined && visited.has(code)) placed(code, feature.geometry);
+    // Areas have no stroke: the lines below draw each coast and border once.
+    const area = (geometry: Areas, style: L.PathOptions, interactive: boolean): L.Polygon =>
+      areaLayer(geometry, { ...style, renderer: fillPane, stroke: false, interactive }).addTo(
+        group,
+      );
+    const countryFeatures: CountryFeature[] = [
+      ...world.countries.filter((f) => !tiered.has(f.properties.code)),
+      ...[...tiers.values()].flatMap((t) => t.country),
+    ];
+
+    // Copies across the date line are drawn and interactive, never fitted to.
+    const countryCopies = acrossTheSeam(countryFeatures);
+    if (layer === 'countries') {
+      for (const f of [...countryFeatures, ...countryCopies]) {
+        const { code } = f.properties;
+        const n = counts.get(code) ?? 0;
+        const shape = area(f.geometry, shade(n, steps, p), true);
+        shape.bindTooltip(tip(countryName(code), n), { sticky: true });
+        highlightable(shape, code, f.geometry);
+        pickable(shape, 'country', code);
+        if (n > 0 && !countryCopies.includes(f)) placed(code, f.geometry);
+      }
+      setUndrawn([]);
+    } else {
+      // Land first, so countries without divisions on the map still read as land.
+      for (const f of [...countryFeatures, ...countryCopies]) {
+        area(f.geometry, shade(0, steps, p), false);
+      }
+      const drawn = new Set<string>();
+      for (const t of tiers.values()) {
+        if (!shaded.has(t.code)) continue;
+        const stateCopies = acrossTheSeam(t.states);
+        for (const f of [...t.states, ...stateCopies]) {
+          const copy = stateCopies.includes(f);
+          const key = stateKey(f.properties.country, f.properties.name);
+          const n = counts.get(key) ?? 0;
+          if (n > 0 && !copy) drawn.add(key);
+          const shape = area(f.geometry, shade(n, steps, p), true);
+          shape.bindTooltip(tip(`${f.properties.name}, ${countryName(f.properties.country)}`, n), {
+            sticky: true,
+          });
+          highlightable(shape, key, f.geometry);
+          if (n > 0) {
+            pickable(shape, 'admin1', key);
+            if (!copy) placed(key, f.geometry);
           }
         }
-        // Country borders over the divisions, for context everywhere else.
-        L.geoJSON(countries, {
-          style: () => ({ color: p.muted, weight: 0.8, fill: false }),
-          interactive: false,
-        }).addTo(group);
-        setUndrawn(
-          data.admin1
-            .filter((a) => !drawn.has(stateKey(a.country_code, a.admin1)))
-            .map((a) => `${a.admin1} (${a.country_code}): ${count(a.count)}`),
-        );
       }
-      // Refit only when the question changed (layer, period, filters), not on a redraw for a
-      // theme or a cluster size: the person's own pan and zoom are kept then.
-      const key = fitKey(layer, areas.keys());
-      if (fittedFor.current !== key) {
-        fittedFor.current = key;
-        touched.current = false;
-        target.current = fitBox(
-          [...areas.values()],
-          data.points.map((point) => [point.lat, point.lng] as const),
-        );
-        fit(instance, target.current);
+      // No division drawn (none has an outline): fit to the visited countries instead.
+      if (areas.size === 0) {
+        const visited = new Set(data.countries.map((c) => c.country_code));
+        for (const f of countryFeatures) {
+          if (visited.has(f.properties.code)) placed(f.properties.code, f.geometry);
+        }
       }
-      for (const point of showPoints ? data.points : []) {
-        L.circleMarker([point.lat, point.lng], {
-          pane: POINTS_PANE,
-          radius: 4 + Math.sqrt(point.count) * 2,
-          color: p.text,
-          weight: 1,
-          fillColor: p.series[1] ?? p.accent,
-          fillOpacity: 0.8,
-        })
-          .bindTooltip(`${count(point.count)} visit${point.count === 1 ? '' : 's'} near here`)
-          .addTo(group);
-      }
-      setBoundaryError(null);
+      setUndrawn(
+        data.admin1
+          .filter((a) => !drawn.has(stateKey(a.country_code, a.admin1)))
+          .map((a) => `${a.admin1} (${a.country_code}): ${count(a.count)}`),
+      );
+    }
+
+    // Coasts and borders once each: the world tier's, less those of countries drawn from their
+    // own tier, then each of those tiers' (a shared border by one of the two). Division edges
+    // only where divisions are shaded.
+    const countryLine: L.PolylineOptions =
+      layer === 'countries'
+        ? { color: p.muted, weight: 0.6, opacity: 0.8, pane: LINES_PANE, renderer: linePane }
+        : { color: p.muted, weight: 0.8, opacity: 1, pane: LINES_PANE, renderer: linePane };
+    const stateLine: L.PolylineOptions = {
+      color: p.muted,
+      weight: sharedWeight(0.5, 0.8),
+      opacity: 0.8,
+      pane: LINES_PANE,
+      renderer: linePane,
     };
-    draw().catch(() => {
-      if (!stale()) {
-        setBoundaryError('Boundaries could not be loaded; the tables below have every figure.');
+    // Both neighbours stroked a border; a coast had one stroke.
+    const borderLine: L.PolylineOptions = {
+      ...countryLine,
+      weight: layer === 'countries' ? sharedWeight(0.6, 0.8) : sharedWeight(0.8),
+    };
+    const outer = (k: LineProps['k']): L.PolylineOptions =>
+      k === 'border' ? borderLine : countryLine;
+    for (const line of [...world.lines, ...acrossTheSeam(world.lines)]) {
+      if (worldDraws(line.properties, tiered))
+        lineLayer(line.geometry, outer(line.properties.k)).addTo(group);
+    }
+    for (const t of tiers.values()) {
+      for (const line of [...t.lines, ...acrossTheSeam(t.lines)]) {
+        if (line.properties.k === 'state') {
+          if (layer === 'admin1' && shaded.has(t.code))
+            lineLayer(line.geometry, stateLine).addTo(group);
+        } else if (countryDraws(t.code, line.properties, tiered)) {
+          lineLayer(line.geometry, outer(line.properties.k)).addTo(group);
+        }
       }
-    });
+    }
+
+    // A selection survives a redraw: a new tier, a theme.
+    const keep = selectedKey.current;
+    const kept = keep === null ? undefined : geometryByKey.get(keep);
+    if (keep !== null && kept !== undefined) select(keep, kept);
+
+    // Refit only when the question changed (layer, period, filters), not on a redraw for a
+    // theme, a cluster size or a new tier: the person's own pan and zoom are kept then.
+    const key = fitKey(layer, areas.keys());
+    if (fittedFor.current !== key) {
+      fittedFor.current = key;
+      touched.current = false;
+      target.current = fitBox(
+        [...areas.values()],
+        data.points.map((point) => [point.lat, point.lng] as const),
+      );
+      fit(instance, target.current);
+    }
+    for (const point of showPoints ? data.points : []) {
+      L.circleMarker([point.lat, point.lng], {
+        pane: POINTS_PANE,
+        radius: 4 + Math.sqrt(point.count) * 2,
+        color: p.text,
+        weight: 1,
+        fillColor: p.series[1] ?? p.accent,
+        fillOpacity: 0.8,
+      })
+        .bindTooltip(`${count(point.count)} visit${point.count === 1 ? '' : 's'} near here`)
+        .addTo(group);
+    }
 
     return () => {
-      run.cancelled = true;
       instance.off('click', clear);
       instance.off('keydown', onKey);
       group.remove();
+      highlights.remove();
     };
-  }, [data, layer, counts, steps, themeTick, showPoints]);
+  }, [data, layer, counts, steps, themeTick, showPoints, world, tiers, divisionCountries]);
 
   return (
     <div className="stack">
@@ -414,39 +457,6 @@ export default function VisitMap({
       )}
     </div>
   );
-}
-
-interface FeatureProps {
-  readonly code?: string;
-  readonly name?: string;
-  readonly country?: string;
-}
-
-function props(feature: GeoJSON.Feature | undefined): FeatureProps {
-  const value: FeatureProps = feature?.properties ?? {};
-  return value;
-}
-
-function countryCount(feature: GeoJSON.Feature | undefined, counts: Map<string, number>): number {
-  const code = props(feature).code;
-  return code === undefined ? 0 : (counts.get(code) ?? 0);
-}
-
-function divisionKey(feature: GeoJSON.Feature | undefined): string {
-  const { country = '', name = '' } = props(feature);
-  return stateKey(country, name);
-}
-
-function divisionCount(feature: GeoJSON.Feature | undefined, counts: Map<string, number>): number {
-  return counts.get(divisionKey(feature)) ?? 0;
-}
-
-function featureName(feature: GeoJSON.Feature | undefined): string {
-  const { code, name, country } = props(feature);
-  if (country === undefined && code !== undefined) return countryName(code);
-  return country === undefined
-    ? (name ?? 'Unknown')
-    : `${name ?? 'Unknown'}, ${countryName(country)}`;
 }
 
 function tip(name: string, n: number): string {

@@ -33,4 +33,5 @@ web/package-lock.json              text eol=lf linguist-generated=true
 *.mmdb binary
 *.BIN  binary
 *.gz   binary
+*.br   binary
 *.dump binary
