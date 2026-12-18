@@ -8,6 +8,7 @@
  */
 
 import L from 'leaflet';
+import { worldsIn } from './worlds';
 
 type Nested = L.LatLng[] | Nested[];
 
@@ -33,16 +34,76 @@ function project(
   for (const part of latlngs as Nested[]) project(map, part, result, projectedBounds);
 }
 
+/** What Leaflet keeps on a path between projecting and drawing it. */
+interface Projected {
+  readonly _map: L.Map;
+  readonly _renderer: { readonly _bounds: L.Bounds };
+  _rings: L.Point[][];
+  _parts: L.Point[][];
+  _pxBounds?: L.Bounds;
+  _updateBounds(): void;
+}
+type Clip = (this: Projected) => void;
+const clipOf = (prototype: L.Path): Clip =>
+  (prototype as unknown as { readonly _clipPoints: Clip })._clipPoints;
+const clipLine = clipOf(L.Polyline.prototype);
+const clipArea = clipOf(L.Polygon.prototype);
+
+/**
+ * Clip a path to the view once for every repeat of the world that shows it (ERRORS E113), as
+ * one layer: drawn, hovered and clicked alike. Runs on every pan; a shape in view once, the
+ * usual case, costs what it did.
+ */
+function clipRepeats(path: Projected, clip: Clip): void {
+  path._updateBounds(); // back to the shape's own box, without the last view's repeats
+  const own = path._pxBounds;
+  const view = path._renderer._bounds;
+  const [min, max] = [own?.min, own?.max];
+  if (min === undefined || max === undefined || !view.min || !view.max) {
+    clip.call(path);
+    return;
+  }
+  const width = path._map.getPixelWorldBounds().getSize().x;
+  const repeats = worldsIn(min.x, max.x, view.min.x, view.max.x, width);
+  if (repeats.length === 0 || (repeats.length === 1 && repeats[0] === 0)) {
+    clip.call(path);
+    return;
+  }
+  const rings = path._rings;
+  const parts: L.Point[][] = [];
+  const all = L.bounds([]);
+  for (const k of repeats) {
+    const dx = k * width;
+    const box = L.bounds([min.x + dx, min.y], [max.x + dx, max.y]);
+    if (k !== 0) path._rings = rings.map((r) => r.map((q) => L.point(q.x + dx, q.y)));
+    path._pxBounds = box;
+    clip.call(path);
+    for (const part of path._parts) parts.push(part);
+    all.extend(box);
+    path._rings = rings;
+  }
+  path._parts = parts;
+  path._pxBounds = all;
+}
+
 class CrispPolygon extends L.Polygon {
   // Replaces Leaflet's Polyline#_projectLatlngs, which rounds to whole pixels.
   _projectLatlngs(latlngs: Nested, result: L.Point[][], projectedBounds: L.Bounds): void {
     project(this._map, latlngs, result, projectedBounds);
+  }
+
+  _clipPoints(): void {
+    clipRepeats(this as unknown as Projected, clipArea);
   }
 }
 
 class CrispPolyline extends L.Polyline {
   _projectLatlngs(latlngs: Nested, result: L.Point[][], projectedBounds: L.Bounds): void {
     project(this._map, latlngs, result, projectedBounds);
+  }
+
+  _clipPoints(): void {
+    clipRepeats(this as unknown as Projected, clipLine);
   }
 }
 

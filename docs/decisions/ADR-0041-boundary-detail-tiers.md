@@ -68,7 +68,9 @@ display-only; codes and names are not.
    neighbouring division with the longest shared border; land touching none is left out
    rather than assigned by guesswork. Antarctica has no close tier.
 5. **180°.** A feature with parts on both sides is stored contiguous (Fiji 177°E to 182°E), so
-   it is drawn as one piece and fitted correctly. Antarctica is left as it is.
+   it is drawn as one piece and fitted correctly. Antarctica is left as it is. *Since
+   2026-12-18:* every layer is repeated a world over wherever the view shows it, not only
+   features near 180° (ERRORS E113).
 6. **Codes and names are frozen.** Every country code and every division's country, code and
    name in the M5 files is in a fixture; the build and a test fail if one goes missing.
    Taiwan's `CN-TW`, Kosovo within Serbia and the two `AU` features are kept as they are.

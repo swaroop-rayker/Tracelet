@@ -720,8 +720,10 @@ approval.
   has fully arrived; a failed load keeps what is drawn.
 - Areas are filled with no stroke. Coasts, international borders and division borders are one
   line layer above them, each edge drawn once, in the colours the outlines always had; a
-  border two areas used to stroke is widened so that one stroke looks as the two did. Hover and selection are outlines in their own layer above the lines. Shapes reaching
-  within 40° of 180° are also drawn a world over, so the date line has no seam.
+  border two areas used to stroke is widened so that one stroke looks as the two did. Hover and selection are outlines in their own layer above the lines.
+- The world repeats as far as the map is wide: areas, lines and names are drawn on every repeat
+  in view, and answer hover and click there. Visit points sit on the repeat nearest the middle
+  of the view. A shape drawn on a repeat is stored at its real longitude (ERRORS E113).
 - Zoom controls become two stacked `IconButton`s, top-left, `--overlay` with `--shadow-popover`.
   Attribution is 11 px muted at the bottom-right, on `--overlay` at 80 %. The editor's credits
   OpenStreetMap for the close tier's coast (ODbL).

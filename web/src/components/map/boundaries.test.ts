@@ -12,7 +12,6 @@ import type { GeometryCollection, Topology } from 'topojson-specification';
 import { describe, expect, it } from 'vitest';
 import manifest from './boundaries.manifest.json';
 import {
-  acrossTheSeam,
   chunkDraws,
   chunksIn,
   countriesIn,
@@ -99,42 +98,6 @@ describe('the tier rules', () => {
     );
     expect(chunkDraws('IN.13', { k: 'state', n: 'IN.19' }, new Set(['IN.19', 'IN.13']))).toBe(true);
     expect(chunkDraws('IN.19', { k: 'border', n: 'PK.01' }, new Set(['IN.19']))).toBe(true);
-  });
-
-  it('copies shapes near 180° to the other side, and only those', () => {
-    const near: GeoJSON.Feature<GeoJSON.Polygon> = {
-      type: 'Feature',
-      properties: {},
-      geometry: {
-        type: 'Polygon',
-        coordinates: [
-          [
-            [178, -17],
-            [181, -17],
-            [181, -16],
-            [178, -17],
-          ],
-        ],
-      },
-    };
-    const far: GeoJSON.Feature<GeoJSON.Polygon> = {
-      type: 'Feature',
-      properties: {},
-      geometry: {
-        type: 'Polygon',
-        coordinates: [
-          [
-            [77, 12],
-            [78, 12],
-            [78, 13],
-            [77, 12],
-          ],
-        ],
-      },
-    };
-    const copies = acrossTheSeam([near, far]);
-    expect(copies).toHaveLength(1);
-    expect(copies[0]?.geometry.coordinates[0]?.[0]).toEqual([-182, -17]);
   });
 
   it('picks the close pieces around a view', () => {

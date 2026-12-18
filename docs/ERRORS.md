@@ -3551,6 +3551,28 @@ a missing ID, or a Natural Earth or OpenStreetMap file other than the pinned one
 
 ---
 
+### E113 — Past the date line the maps drew some countries and left out the rest
+
+**Status:** Fixed. **Milestone:** M9.2 follow-up. **Date:** 2026-12-18.
+**Symptom:** owner report with screenshots: panned west at the lowest zooms, both maps showed
+Russia, Japan and Australia beside Alaska with no China, India or most of Asia, and Russia
+without its southern border.
+**Root cause:** Leaflet draws a shape once, at its own longitude. ADR-0041 copied only shapes
+reaching within 40° of 180° to the other side, which is enough from about zoom 5. At zoom 2 the
+world is 1,024 px wide and the map wider, so the view reaches hundreds of degrees past 180°.
+The screenshots for ADR-0041 looked at the date line with Fiji and Russia, never at a whole
+world panned off-centre.
+**Fix:** the copies are gone. A boundary path is clipped once for each repeat of the world in
+view (`crisp.ts`, `worlds.ts`), as one layer, so hover, click, selection and every tier follow
+without further layers. Names repeat too; visit points sit on the repeat nearest the middle of
+the view. A geofence drawn on a repeat is moved back to -180..180, which the api requires: it
+was refused before. Load, pan and zoom times are unchanged, measured back to back.
+**Prevention:** `worlds.test.ts` covers the reported view, shapes stored past 180° and the
+drawn ring.
+**Related:** ADR-0041, E112, F9, F6.
+
+---
+
 Add entries here as bugs are found and fixed. Use the next available `E<n>` identifier and
 the same structure: symptom, root cause, fix, **prevention**.
 
