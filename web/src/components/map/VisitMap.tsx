@@ -36,7 +36,6 @@ import { Alert, Legend, type Swatch } from '@/components/ui';
 import { count, countryName } from '@/format';
 import { palette, type Palette } from '@/theme';
 import {
-  acrossTheSeam,
   COUNTRY_FROM,
   countriesIn,
   countryDraws,
@@ -48,6 +47,7 @@ import {
 import { areaLayer, canvasFor, lineLayer, outlineLayer } from './crisp';
 import { fitBox, fitKey, INDIA, mainBox, type Box } from './fit';
 import { sharedWeight } from './ink';
+import { nearestLng } from './worlds';
 import { useBoundaries, type View } from './useBoundaries';
 
 export type Layer = 'countries' | 'admin1';
@@ -301,33 +301,29 @@ export default function VisitMap({
       ...[...tiers.values()].flatMap((t) => t.country),
     ];
 
-    // Copies across the date line are drawn and interactive, never fitted to.
-    const countryCopies = acrossTheSeam(countryFeatures);
     if (layer === 'countries') {
-      for (const f of [...countryFeatures, ...countryCopies]) {
+      for (const f of countryFeatures) {
         const { code } = f.properties;
         const n = counts.get(code) ?? 0;
         const shape = area(f.geometry, shade(n, steps, p), true);
         shape.bindTooltip(tip(countryName(code), n), { sticky: true });
         highlightable(shape, code, f.geometry);
         pickable(shape, 'country', code);
-        if (n > 0 && !countryCopies.includes(f)) placed(code, f.geometry);
+        if (n > 0) placed(code, f.geometry);
       }
       setUndrawn([]);
     } else {
       // Land first, so countries without divisions on the map still read as land.
-      for (const f of [...countryFeatures, ...countryCopies]) {
+      for (const f of countryFeatures) {
         area(f.geometry, shade(0, steps, p), false);
       }
       const drawn = new Set<string>();
       for (const t of tiers.values()) {
         if (!shaded.has(t.code)) continue;
-        const stateCopies = acrossTheSeam(t.states);
-        for (const f of [...t.states, ...stateCopies]) {
-          const copy = stateCopies.includes(f);
+        for (const f of t.states) {
           const key = stateKey(f.properties.country, f.properties.name);
           const n = counts.get(key) ?? 0;
-          if (n > 0 && !copy) drawn.add(key);
+          if (n > 0) drawn.add(key);
           const shape = area(f.geometry, shade(n, steps, p), true);
           shape.bindTooltip(tip(`${f.properties.name}, ${countryName(f.properties.country)}`, n), {
             sticky: true,
@@ -335,7 +331,7 @@ export default function VisitMap({
           highlightable(shape, key, f.geometry);
           if (n > 0) {
             pickable(shape, 'admin1', key);
-            if (!copy) placed(key, f.geometry);
+            placed(key, f.geometry);
           }
         }
       }
@@ -374,12 +370,12 @@ export default function VisitMap({
     };
     const outer = (k: LineProps['k']): L.PolylineOptions =>
       k === 'border' ? borderLine : countryLine;
-    for (const line of [...world.lines, ...acrossTheSeam(world.lines)]) {
+    for (const line of world.lines) {
       if (worldDraws(line.properties, tiered))
         lineLayer(line.geometry, outer(line.properties.k)).addTo(group);
     }
     for (const t of tiers.values()) {
-      for (const line of [...t.lines, ...acrossTheSeam(t.lines)]) {
+      for (const line of t.lines) {
         if (line.properties.k === 'state') {
           if (layer === 'admin1' && shaded.has(t.code))
             lineLayer(line.geometry, stateLine).addTo(group);
@@ -406,8 +402,8 @@ export default function VisitMap({
       );
       fit(instance, target.current);
     }
-    for (const point of showPoints ? data.points : []) {
-      L.circleMarker([point.lat, point.lng], {
+    const markers = (showPoints ? data.points : []).map((point) => {
+      const marker = L.circleMarker([point.lat, point.lng], {
         pane: POINTS_PANE,
         radius: 4 + Math.sqrt(point.count) * 2,
         color: p.text,
@@ -417,9 +413,21 @@ export default function VisitMap({
       })
         .bindTooltip(`${count(point.count)} visit${point.count === 1 ? '' : 's'} near here`)
         .addTo(group);
-    }
+      return { marker, point };
+    });
+    // Each point sits on the repeat of the world nearest the view's middle (ERRORS E113).
+    const placePoints = (): void => {
+      const { lng: middle } = instance.getCenter();
+      for (const { marker, point } of markers) {
+        const lng = nearestLng(point.lng, middle);
+        if (marker.getLatLng().lng !== lng) marker.setLatLng([point.lat, lng]);
+      }
+    };
+    placePoints();
+    instance.on('moveend', placePoints);
 
     return () => {
+      instance.off('moveend', placePoints);
       instance.off('click', clear);
       instance.off('keydown', onKey);
       group.remove();

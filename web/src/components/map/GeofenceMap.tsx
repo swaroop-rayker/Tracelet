@@ -33,7 +33,6 @@ import { Alert } from '@/components/ui';
 import { countryName } from '@/format';
 import { palette } from '@/theme';
 import {
-  acrossTheSeam,
   chunkDraws,
   COUNTRY_FROM,
   countriesIn,
@@ -45,6 +44,7 @@ import {
 } from './boundaries';
 import { areaLayer, canvasFor, lineLayer, outlineLayer } from './crisp';
 import { sharedWeight } from './ink';
+import { homeRing, nearestLng, worldsIn } from './worlds';
 import { useBoundaries, type View } from './useBoundaries';
 
 export type Tool = 'select' | 'regions' | 'polygon' | 'circle' | 'edit' | 'move';
@@ -144,7 +144,7 @@ function anchorOf(g: GeoJSON.Geometry, name: string, kind: Anchor['kind']): Anch
 
 function ringOf(layer: L.Polygon): Ring {
   const rings = layer.getLatLngs() as L.LatLng[][];
-  return (rings[0] ?? []).map((p) => [p.lat, p.lng] as const);
+  return homeRing((rings[0] ?? []).map((p) => [p.lat, p.lng] as const));
 }
 
 const MAX_ZOOM = 9;
@@ -300,9 +300,19 @@ class NameLayer extends L.Layer {
     let areas = 0;
     const metros: string[] = [];
 
+    // A name is drawn on every repeat of the world in view, as its area is (ERRORS E113).
+    const repeats = (lat: number, lng: number): number[] =>
+      lat < view.getSouth() || lat > view.getNorth()
+        ? []
+        : worldsIn(lng, lng, view.getWest(), view.getEast(), 360).map((k) => k * 360);
     const visible = this.places
-      .filter((pl) => zoom >= SHOWN_AT[pl.tier] && view.contains([pl.lat, pl.lng]))
-      .map((pl) => ({ place: pl, at: map.latLngToContainerPoint([pl.lat, pl.lng]) }));
+      .filter((pl) => zoom >= SHOWN_AT[pl.tier])
+      .flatMap((pl) =>
+        repeats(pl.lat, pl.lng).map((dx) => ({
+          place: pl,
+          at: map.latLngToContainerPoint([pl.lat, pl.lng + dx]),
+        })),
+      );
     for (const { place, at } of visible) {
       const r = DOT[place.tier] + 1;
       taken.add(L.bounds([at.x - r, at.y - r], [at.x + r, at.y + r]));
@@ -358,8 +368,17 @@ class NameLayer extends L.Layer {
     for (const { place, at } of visible) if (place.tier === 'metro') nameCity(place, at);
 
     const extent = (x: Anchor): number => (x.north - x.south) * (x.east - x.west);
-    for (const anchor of [...this.anchors].sort((x, y) => extent(y) - extent(x))) {
-      if (!view.contains([anchor.lat, anchor.lng])) continue;
+    const shown = [...this.anchors]
+      .sort((x, y) => extent(y) - extent(x))
+      .flatMap((a) =>
+        repeats(a.lat, a.lng).map((dx) => ({
+          ...a,
+          lng: a.lng + dx,
+          west: a.west + dx,
+          east: a.east + dx,
+        })),
+      );
+    for (const anchor of shown) {
       const at = map.latLngToContainerPoint([anchor.lat, anchor.lng]);
       const ne = map.latLngToContainerPoint([anchor.north, anchor.east]);
       const sw = map.latLngToContainerPoint([anchor.south, anchor.west]);
@@ -505,7 +524,11 @@ export default function GeofenceMap(props: GeofenceMapProps): React.JSX.Element 
       const p = latest.current;
       if (layer instanceof L.Circle) {
         const c = layer.getLatLng();
-        p.onCircle({ lat: c.lat, lng: c.lng, radius_m: Math.round(layer.getRadius()) });
+        p.onCircle({
+          lat: c.lat,
+          lng: nearestLng(c.lng, 0),
+          radius_m: Math.round(layer.getRadius()),
+        });
       } else if (layer instanceof L.Polygon) {
         p.onRing(ringOf(layer));
       }
@@ -644,12 +667,8 @@ export default function GeofenceMap(props: GeofenceMapProps): React.JSX.Element 
     // country's tier arrives, its outline from the world tier stands in.
     const countryFeatures: readonly CountryFeature[] = worldView
       ? [
-          ...[...world.countries, ...acrossTheSeam(world.countries)].filter(
-            (f) => !tiered.has(f.properties.code),
-          ),
-          ...[...tiers.values()]
-            .filter((t) => !fromClose.has(t.code))
-            .flatMap((t) => [...t.country, ...acrossTheSeam(t.country)]),
+          ...world.countries.filter((f) => !tiered.has(f.properties.code)),
+          ...[...tiers.values()].filter((t) => !fromClose.has(t.code)).flatMap((t) => t.country),
         ]
       : closeFocus
         ? []
@@ -665,7 +684,7 @@ export default function GeofenceMap(props: GeofenceMapProps): React.JSX.Element 
     // Close pieces: every cell is its country's land; a division's cell is also its division.
     for (const chunk of chunks) {
       if (!worldView && chunk.owner !== focusCountry) continue;
-      const areas = worldView ? [...chunk.areas, ...acrossTheSeam(chunk.areas)] : chunk.areas;
+      const { areas, lines } = chunk;
       for (const cell of areas) {
         const code = cell.properties.c ?? chunk.owner;
         const land = fill(code, false, opening || picking);
@@ -678,7 +697,6 @@ export default function GeofenceMap(props: GeofenceMapProps): React.JSX.Element 
         const layer = areaLayer(cell.geometry, sealed).addTo(group);
         clickable(layer, code, false);
       }
-      const lines = worldView ? [...chunk.lines, ...acrossTheSeam(chunk.lines)] : chunk.lines;
       for (const line of lines) {
         if (line.properties.k === 'state') continue;
         paintable(chunk.owner, (style) => lineLayer(line.geometry, style));
@@ -757,13 +775,13 @@ export default function GeofenceMap(props: GeofenceMapProps): React.JSX.Element 
     const styleOf = (k: LineProps['k']): L.PolylineOptions =>
       k === 'state' ? stateLine : k === 'border' ? borderLine : countryLine;
     if (worldView) {
-      for (const line of [...world.lines, ...acrossTheSeam(world.lines)]) {
+      for (const line of world.lines) {
         if (worldDraws(line.properties, tiered))
           lineLayer(line.geometry, styleOf(line.properties.k)).addTo(group);
       }
       for (const t of tiers.values()) {
         if (fromClose.has(t.code)) continue;
-        for (const line of [...t.lines, ...acrossTheSeam(t.lines)]) {
+        for (const line of t.lines) {
           const { k, n } = line.properties;
           // A border with a country drawn from close pieces is drawn by those pieces.
           if (k === 'state' || (k === 'border' && n !== undefined && fromClose.has(n))) continue;
@@ -773,7 +791,7 @@ export default function GeofenceMap(props: GeofenceMapProps): React.JSX.Element 
         }
       }
       for (const chunk of chunks) {
-        for (const line of [...chunk.lines, ...acrossTheSeam(chunk.lines)]) {
+        for (const line of chunk.lines) {
           if (line.properties.k === 'state') continue;
           if (chunkDraws(base(chunk.id), line.properties, drawnChunks)) {
             lineLayer(line.geometry, styleOf(line.properties.k)).addTo(group);
@@ -855,7 +873,7 @@ export default function GeofenceMap(props: GeofenceMapProps): React.JSX.Element 
           const c = shape.getLatLng();
           latest.current.onCircle({
             lat: c.lat,
-            lng: c.lng,
+            lng: nearestLng(c.lng, 0),
             radius_m: Math.round(shape.getRadius()),
           });
         } else if (shape instanceof L.Polygon) {
