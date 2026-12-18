@@ -1,0 +1,12 @@
+Map boundaries for Tracelet (ADR-0041)
+
+z/  (close tier) is a Derivative Database of OpenStreetMap, made available under the Open
+    Database License 1.0: https://opendatacommons.org/licenses/odbl/1-0/
+    Coastline (c) OpenStreetMap contributors, https://www.openstreetmap.org/copyright,
+    from osmdata.openstreetmap.de land polygons, data of 2026-12-15. Land and division
+    borders: Natural Earth.
+
+low.json, world.json, c/  are made with Natural Earth v5.1.2 (public domain),
+    https://www.naturalearthdata.com/
+
+Division names and codes: GeoNames, CC BY 4.0, https://www.geonames.org/

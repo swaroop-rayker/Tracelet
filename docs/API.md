@@ -799,8 +799,9 @@ becomes unknown *later* is kept and reported in `unknown_region_keys`.
 
 Built from the GeoNames admin1 table the engine names states from, so every key is
 spelled as a strict state is. `code` is the GeoNames admin1 code the map's outlines carry
-(`/geo/admin1/IN.json`), which is how a clicked outline becomes a key; a division with no
-outline (about 13 %) is still listed and can be picked from the list. Countries are the ISO
+(a country's boundary tier, `/geo/<version>/c/IN.json`, ADR-0041), which is how a clicked
+outline becomes a key; a division with no outline (about 13 %) is still listed and can be
+picked from the list. Countries are the ISO
 codes the table covers; their names are the browser's (`Intl.DisplayNames`), because the API
 has no country-name table and matching needs none. `503 GEO_DB_UNAVAILABLE` until the
 GeoNames admin1 file is installed, and creating a region geofence fails the same way.

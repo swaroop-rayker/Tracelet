@@ -101,6 +101,17 @@
   outline: none;
 }
 
+/* Boundary lines and hover or selection outlines are drawn on canvases above the areas
+   (ADR-0041). A canvas takes every pointer event over its whole extent, and Leaflet's own
+   stylesheet frees only SVG paths, so these display-only layers let clicks and hovers through
+   to the areas below (ERRORS E112). */
+.map .leaflet-geofence-lines-pane canvas,
+.map .leaflet-geofence-highlights-pane canvas,
+.map .leaflet-visit-lines-pane canvas,
+.map .leaflet-visit-highlight-pane canvas {
+  pointer-events: none;
+}
+
 @media (max-width: 1023px) {
   .map {
     height: 420px;

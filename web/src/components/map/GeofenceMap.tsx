@@ -26,14 +26,32 @@
 
 import 'leaflet/dist/leaflet.css';
 import '@geoman-io/leaflet-geoman-free/dist/leaflet-geoman.css';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import '@geoman-io/leaflet-geoman-free';
 import { Alert } from '@/components/ui';
 import { countryName } from '@/format';
 import { palette } from '@/theme';
+import {
+  acrossTheSeam,
+  chunkDraws,
+  COUNTRY_FROM,
+  countriesIn,
+  countryDraws,
+  prefetchWorld,
+  worldDraws,
+  type CountryFeature,
+  type LineProps,
+} from './boundaries';
+import { areaLayer, canvasFor, lineLayer, outlineLayer } from './crisp';
+import { sharedWeight } from './ink';
+import { useBoundaries, type View } from './useBoundaries';
 
 export type Tool = 'select' | 'regions' | 'polygon' | 'circle' | 'edit' | 'move';
+
+// The editor opens on the world at zoom 2: the light tier, fetched as the editor loads, then
+// India's own tier, the country most often opened.
+prefetchWorld(['low'], ['IN']);
 
 /** `[lat, lng]` pairs, the exterior ring, not closed. */
 export type Ring = readonly (readonly [number, number])[];
@@ -74,46 +92,7 @@ export interface GeofenceMapProps {
   readonly onToolDone: () => void;
 }
 
-type Outlines = GeoJSON.FeatureCollection;
-
-const cache = new Map<string, Promise<Outlines>>();
-
-function outlines(path: string): Promise<Outlines> {
-  let pending = cache.get(path);
-  if (pending === undefined) {
-    pending = fetch(path).then(async (response) => {
-      if (!response.ok) throw new Error(`${path}: ${String(response.status)}`);
-      const body = (await response.json()) as unknown;
-      if (
-        typeof body !== 'object' ||
-        body === null ||
-        (body as { type?: unknown }).type !== 'FeatureCollection'
-      ) {
-        throw new Error(`${path}: malformed`);
-      }
-      return body as Outlines;
-    });
-    pending.catch(() => cache.delete(path));
-    cache.set(path, pending);
-  }
-  return pending;
-}
-
-/** A string property of an outline feature, or null. Properties are untyped JSON. */
-function prop(feature: GeoJSON.Feature | undefined, name: string): string | null {
-  const props: unknown = feature?.properties;
-  if (typeof props !== 'object' || props === null) return null;
-  const value: unknown = (props as Record<string, unknown>)[name];
-  return typeof value === 'string' ? value : null;
-}
-
-/** Which countries have a divisions file (`/geo/admin1/index.json`: code -> count). */
-async function divisionIndex(): Promise<ReadonlySet<string>> {
-  const response = await fetch('/geo/admin1/index.json');
-  if (!response.ok) return new Set();
-  const body: unknown = await response.json();
-  return typeof body === 'object' && body !== null ? new Set(Object.keys(body)) : new Set();
-}
+type Areas = GeoJSON.Polygon | GeoJSON.MultiPolygon;
 
 /** Where an area's name goes: the centre of its largest part, and that part's extent. */
 interface Anchor {
@@ -178,8 +157,17 @@ const MIN_SHAPE_PX = 40;
  * toggle) painted their opaque land over it. Fixed panes make the order structural.
  */
 const OUTLINE_PANE = 'geofence-outlines';
+/** Coasts and borders, each drawn once, over the areas (which have no stroke; ADR-0041). */
+const LINE_PANE = 'geofence-lines';
+/** Selection and hover outlines, over the lines. */
+const HIGHLIGHT_PANE = 'geofence-highlights';
 const PLACE_PANE = 'geofence-places';
-const PANE_Z = { [OUTLINE_PANE]: '350', [PLACE_PANE]: '380' } as const; // overlayPane is 400
+const PANE_Z = {
+  [OUTLINE_PANE]: '350',
+  [LINE_PANE]: '355',
+  [HIGHLIGHT_PANE]: '360',
+  [PLACE_PANE]: '380',
+} as const; // overlayPane is 400
 
 /** The zoom at which each tier appears, and at which its name appears (DESIGN §16). */
 const SHOWN_AT = { metro: 0, tier1: 5, tier2: 6, tier3: 7 } as const;
@@ -471,10 +459,10 @@ function sameBox(a: L.Bounds, b: L.Bounds | undefined): boolean {
 export default function GeofenceMap(props: GeofenceMapProps): React.JSX.Element {
   const element = useRef<HTMLDivElement | null>(null);
   const map = useRef<L.Map | null>(null);
+  const [instance, setInstance] = useState<L.Map | null>(null);
   const latest = useRef(props);
   latest.current = props;
   const [themeTick, setThemeTick] = useState(0);
-  const [loadError, setLoadError] = useState<string | null>(null);
 
   // --- the map, once -------------------------------------------------------
   useEffect(() => {
@@ -507,7 +495,8 @@ export default function GeofenceMap(props: GeofenceMapProps): React.JSX.Element 
     }
     instance.attributionControl.setPrefix(false);
     instance.attributionControl.addAttribution(
-      'Boundaries: <a href="https://www.naturalearthdata.com/">Natural Earth</a> · Names: <a href="https://www.geonames.org/">GeoNames</a>',
+      // Close zoom draws OpenStreetMap's coastline (ADR-0041), which ODbL requires credited.
+      'Boundaries: <a href="https://www.naturalearthdata.com/">Natural Earth</a> · Coast: © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> · Names: <a href="https://www.geonames.org/">GeoNames</a>',
     );
     // Geoman's own toolbar is not used: the editor's tool rail drives it (DESIGN §16).
     instance.pm.setGlobalOptions({ snappable: false });
@@ -524,6 +513,7 @@ export default function GeofenceMap(props: GeofenceMapProps): React.JSX.Element 
       p.onToolDone();
     });
     map.current = instance;
+    setInstance(instance);
     const onTheme = (): void => {
       setThemeTick((n) => n + 1);
     };
@@ -532,6 +522,7 @@ export default function GeofenceMap(props: GeofenceMapProps): React.JSX.Element 
       window.removeEventListener('tracelet:theme', onTheme);
       instance.remove();
       map.current = null;
+      setInstance(null);
     };
   }, []);
 
@@ -539,129 +530,286 @@ export default function GeofenceMap(props: GeofenceMapProps): React.JSX.Element 
   const { tool, regionKeys, focusCountry, keyByCode } = props;
   const fittedCountry = useRef<string | null | undefined>(undefined);
   const [anchors, setAnchors] = useState<readonly Anchor[]>([]);
+  // The opened country comes from its own tier; in the world view, so does every country in
+  // view from zoom 5 (ADR-0041).
+  const want = useCallback(
+    (view: View): readonly string[] =>
+      focusCountry !== null
+        ? [focusCountry]
+        : view.zoom >= COUNTRY_FROM
+          ? countriesIn(view.box)
+          : [],
+    [focusCountry],
+  );
+  // With a country open, the world tier only stands in until that country's own arrives.
+  const { world, tiers, close, error } = useBoundaries(
+    instance,
+    want,
+    focusCountry ?? '',
+    true,
+    focusCountry === null,
+  );
+  const loadError = error ? 'the outlines did not load' : null;
   useEffect(() => {
     const instance = map.current;
-    if (instance === null) return undefined;
+    if (instance === null || world === null) return undefined;
     const p = palette();
     const selected = new Set(regionKeys);
     // Countries some of whose states are picked: outlined in the world view, not filled.
     const partly = new Set(regionKeys.filter((k) => k.includes('|')).map((k) => k.split('|')[0]));
     const picking = tool === 'regions';
-    const world = focusCountry === null;
-    const opening = world && (tool === 'select' || tool === 'regions');
+    const worldView = focusCountry === null;
+    const opening = worldView && (tool === 'select' || tool === 'regions');
     const group = L.layerGroup().addTo(instance);
-    const run = { cancelled: false };
-    const style = (key: string | null, division: boolean, interactive: boolean): L.PathOptions => {
+    const highlights = L.layerGroup().addTo(instance);
+    const focusTier = focusCountry === null ? undefined : tiers.get(focusCountry);
+    const tiered: ReadonlySet<string> = worldView ? new Set(tiers.keys()) : new Set();
+    // From zoom 8, countries whose close pieces have all arrived are drawn from them.
+    const chunks = close === null ? [] : [...close.values()];
+    const fromClose = new Set(chunks.map((c) => c.owner));
+    // A heavy division comes as several files (`CA.14~0`, `CA.14~1`): one piece for borders.
+    const base = (id: string): string => id.split('~')[0] ?? id;
+    const drawnChunks = new Set(chunks.map((c) => base(c.id)));
+    const closeFocus = focusCountry !== null && fromClose.has(focusCountry);
+
+    // Areas carry fill only; their outlines are the lines below, drawn once each.
+    const fill = (key: string | null, division: boolean, interactive: boolean): L.PathOptions => {
       const on = key !== null && selected.has(key);
-      const part = !division && key !== null && partly.has(key);
       return {
         pane: OUTLINE_PANE,
-        color: on || part ? p.accent : p.borderStrong,
-        weight: on ? 2.5 : part ? 1.5 : division ? 0.75 : world ? 0.5 : 1,
-        opacity: 1,
+        renderer: canvasFor(instance, OUTLINE_PANE),
+        stroke: false,
         fillColor: on ? p.accentBg : p.mapLand,
         fillOpacity: on ? 0.85 : division ? 0 : 1,
         interactive,
       };
     };
+    /** The outline's weight as it was drawn before ADR-0041, which hover and selection keep. */
+    const weightOf = (key: string | null, division: boolean): number => {
+      const on = key !== null && selected.has(key);
+      const part = !division && key !== null && partly.has(key);
+      return on ? 2.5 : part ? 1.5 : division ? 0.75 : worldView ? 0.5 : 1;
+    };
+    // How to draw each area's outline for hover and selection: its own geometry, or, for a
+    // country drawn from close pieces, its coast and border lines (a piece's own edges would
+    // show its divisions too).
+    const painters = new Map<string, ((style: L.PolylineOptions) => L.Layer)[]>();
+    const paintable = (
+      key: string | null,
+      painter: (style: L.PolylineOptions) => L.Layer,
+    ): void => {
+      if (key === null) return;
+      const list = painters.get(key) ?? [];
+      list.push(painter);
+      painters.set(key, list);
+    };
+    const outline = (key: string | null, style: L.PolylineOptions): L.Layer[] =>
+      key === null ? [] : (painters.get(key) ?? []).map((paint) => paint(style).addTo(highlights));
     /** A hover outline: the sign that a click will do something. */
-    const hoverable = (layer: L.Layer, base: L.PathOptions): void => {
-      if (!(layer instanceof L.Path)) return;
+    const hoverable = (layer: L.Polygon, key: string | null, division: boolean): void => {
+      let hovered: L.Layer[] = [];
       layer.on('mouseover', () => {
-        layer.setStyle({ color: p.text, weight: Math.max(1.5, base.weight ?? 1) });
+        hovered = outline(key, {
+          pane: HIGHLIGHT_PANE,
+          renderer: canvasFor(instance, HIGHLIGHT_PANE),
+          color: p.text,
+          weight: Math.max(1.5, weightOf(key, division)),
+          opacity: 1,
+        });
       });
       layer.on('mouseout', () => {
-        layer.setStyle(base);
+        for (const h of hovered) highlights.removeLayer(h);
+        hovered = [];
       });
     };
-    // Read through a function: the cleanup sets it from another closure, which narrowing
-    // cannot see (as in VisitMap).
-    const stale = (): boolean => run.cancelled;
-    void (async () => {
-      try {
-        const countries = await outlines('/geo/countries.json');
-        if (stale()) return;
-        const found: Anchor[] = [];
-        const country = L.geoJSON(countries, {
-          pane: OUTLINE_PANE,
-          // The world, or the chosen country alone (owner decision 2026-10-06).
-          filter: (f) => world || prop(f, 'code') === focusCountry,
-          style: (f) => style(prop(f, 'code'), false, opening || picking),
-          onEachFeature: (f, layer) => {
-            const code = prop(f, 'code');
-            if (code === null) return;
-            if (world) {
-              const anchor = anchorOf(f.geometry, countryName(code), 'country');
-              if (anchor !== null) found.push(anchor);
-            }
-            if (opening) {
-              hoverable(layer, style(code, false, true));
-              layer.on('click', (event: L.LeafletMouseEvent) => {
-                L.DomEvent.stopPropagation(event);
-                latest.current.onFocusCountry(code);
-              });
-            } else if (picking) {
-              layer.on('click', (event: L.LeafletMouseEvent) => {
-                L.DomEvent.stopPropagation(event);
-                latest.current.onToggleRegion(code);
-              });
-            }
-          },
-        }).addTo(group);
-        const shape = latest.current.ring !== null || latest.current.circle !== null;
-        if (fittedCountry.current !== focusCountry && !shape) {
-          if (world) {
-            instance.setView([20, 10], 2, { animate: false });
-          } else {
-            const bounds = country.getBounds();
-            if (bounds.isValid()) instance.fitBounds(bounds, { padding: [20, 20], animate: false });
+    const clickable = (layer: L.Polygon, key: string | null, division: boolean): void => {
+      if (key === null) return;
+      if (opening && !division) {
+        hoverable(layer, key, division);
+        layer.on('click', (event: L.LeafletMouseEvent) => {
+          L.DomEvent.stopPropagation(event);
+          latest.current.onFocusCountry(key);
+        });
+      } else if (picking) {
+        if (division) hoverable(layer, key, division);
+        layer.on('click', (event: L.LeafletMouseEvent) => {
+          L.DomEvent.stopPropagation(event);
+          latest.current.onToggleRegion(key);
+        });
+      }
+    };
+
+    const found: Anchor[] = [];
+    // The world, or the chosen country alone (owner decision 2026-10-06). Until the chosen
+    // country's tier arrives, its outline from the world tier stands in.
+    const countryFeatures: readonly CountryFeature[] = worldView
+      ? [
+          ...[...world.countries, ...acrossTheSeam(world.countries)].filter(
+            (f) => !tiered.has(f.properties.code),
+          ),
+          ...[...tiers.values()]
+            .filter((t) => !fromClose.has(t.code))
+            .flatMap((t) => [...t.country, ...acrossTheSeam(t.country)]),
+        ]
+      : closeFocus
+        ? []
+        : (focusTier?.country ?? world.countries.filter((f) => f.properties.code === focusCountry));
+    const shown: L.Polygon[] = [];
+    for (const f of countryFeatures) {
+      const { code } = f.properties;
+      const layer = areaLayer(f.geometry, fill(code, false, opening || picking)).addTo(group);
+      shown.push(layer);
+      paintable(code, (style) => outlineLayer(f.geometry, style));
+      clickable(layer, code, false);
+    }
+    // Close pieces: every cell is its country's land; a division's cell is also its division.
+    for (const chunk of chunks) {
+      if (!worldView && chunk.owner !== focusCountry) continue;
+      const areas = worldView ? [...chunk.areas, ...acrossTheSeam(chunk.areas)] : chunk.areas;
+      for (const cell of areas) {
+        const code = cell.properties.c ?? chunk.owner;
+        const land = fill(code, false, opening || picking);
+        // Neighbouring cells are filled one by one, and the sea showed through the hairline
+        // where two antialiased edges meet: opaque land overlaps it, under the line above.
+        const sealed: L.PathOptions =
+          land.fillOpacity === 1
+            ? { ...land, stroke: true, color: p.mapLand, weight: worldView ? 0.5 : 1, opacity: 1 }
+            : land;
+        const layer = areaLayer(cell.geometry, sealed).addTo(group);
+        clickable(layer, code, false);
+      }
+      const lines = worldView ? [...chunk.lines, ...acrossTheSeam(chunk.lines)] : chunk.lines;
+      for (const line of lines) {
+        if (line.properties.k === 'state') continue;
+        paintable(chunk.owner, (style) => lineLayer(line.geometry, style));
+      }
+    }
+    // Names in the world view come from the world tier, so they do not move when a country's
+    // own tier replaces it.
+    if (worldView) {
+      for (const f of world.countries) {
+        const anchor = anchorOf(f.geometry, countryName(f.properties.code), 'country');
+        if (anchor !== null) found.push(anchor);
+      }
+    }
+
+    const shape = latest.current.ring !== null || latest.current.circle !== null;
+    if (fittedCountry.current !== focusCountry && !shape) {
+      if (worldView) {
+        instance.setView([20, 10], 2, { animate: false });
+      } else if (shown.length > 0) {
+        const bounds = L.featureGroup(shown).getBounds();
+        if (bounds.isValid()) instance.fitBounds(bounds, { padding: [20, 20], animate: false });
+      }
+    }
+    fittedCountry.current = focusCountry;
+
+    // Divisions of the opened country: from its close pieces when drawn from them, else from
+    // its tier. Their names always come from the tier, so they stay put.
+    for (const f of focusTier?.states ?? []) {
+      const anchor = anchorOf(f.geometry, f.properties.name, 'division');
+      if (anchor !== null) found.push(anchor);
+    }
+    const divisions: { readonly code: string; readonly geometry: Areas }[] = closeFocus
+      ? chunks
+          .filter((c) => c.owner === focusCountry)
+          .flatMap((c) => c.areas)
+          .flatMap((cell) =>
+            cell.properties.s === null
+              ? []
+              : [{ code: cell.properties.s, geometry: cell.geometry }],
+          )
+      : (focusTier?.states ?? []).map((f) => ({ code: f.properties.code, geometry: f.geometry }));
+    for (const { code, geometry } of divisions) {
+      const key = keyByCode.get(code) ?? null;
+      const layer = areaLayer(geometry, fill(key, true, picking && key !== null)).addTo(group);
+      paintable(key, (style) => outlineLayer(geometry, style));
+      clickable(layer, key, true);
+    }
+
+    // Selection and "some of its states picked", outlined over everything.
+    for (const key of new Set([...selected, ...partly])) {
+      if (key === undefined) continue;
+      const division = key.includes('|');
+      outline(key, {
+        pane: HIGHLIGHT_PANE,
+        renderer: canvasFor(instance, HIGHLIGHT_PANE),
+        color: p.accent,
+        weight: weightOf(key, division),
+        opacity: 1,
+      });
+    }
+
+    // Coasts and borders once each, in the widths the outlines had: 0.5 in the world view,
+    // 1 for the opened country, 0.75 between its divisions.
+    const countryLine: L.PolylineOptions = {
+      pane: LINE_PANE,
+      renderer: canvasFor(instance, LINE_PANE),
+      color: p.borderStrong,
+      weight: worldView ? 0.5 : 1,
+      opacity: 1,
+    };
+    const stateLine: L.PolylineOptions = { ...countryLine, weight: sharedWeight(0.75) };
+    // In the world view both neighbours stroked a border; an opened country is drawn alone.
+    const borderLine: L.PolylineOptions = worldView
+      ? { ...countryLine, weight: sharedWeight(0.5) }
+      : countryLine;
+    const styleOf = (k: LineProps['k']): L.PolylineOptions =>
+      k === 'state' ? stateLine : k === 'border' ? borderLine : countryLine;
+    if (worldView) {
+      for (const line of [...world.lines, ...acrossTheSeam(world.lines)]) {
+        if (worldDraws(line.properties, tiered))
+          lineLayer(line.geometry, styleOf(line.properties.k)).addTo(group);
+      }
+      for (const t of tiers.values()) {
+        if (fromClose.has(t.code)) continue;
+        for (const line of [...t.lines, ...acrossTheSeam(t.lines)]) {
+          const { k, n } = line.properties;
+          // A border with a country drawn from close pieces is drawn by those pieces.
+          if (k === 'state' || (k === 'border' && n !== undefined && fromClose.has(n))) continue;
+          if (countryDraws(t.code, line.properties, tiered)) {
+            lineLayer(line.geometry, styleOf(line.properties.k)).addTo(group);
           }
         }
-        fittedCountry.current = focusCountry;
-        if (focusCountry === null) {
-          setAnchors(found);
-          return;
-        }
-        const index = await divisionIndex();
-        if (stale()) return;
-        if (!index.has(focusCountry)) {
-          setAnchors(found);
-          return;
-        }
-        const divisions = await outlines(`/geo/admin1/${focusCountry}.json`);
-        if (stale()) return;
-        L.geoJSON(divisions, {
-          pane: OUTLINE_PANE,
-          style: (f) => {
-            const code = prop(f, 'code');
-            return style(code === null ? null : (keyByCode.get(code) ?? null), true, picking);
-          },
-          onEachFeature: (f, layer) => {
-            const code = prop(f, 'code');
-            const key = code === null ? null : (keyByCode.get(code) ?? null);
-            const anchor = anchorOf(f.geometry, prop(f, 'name') ?? code ?? '', 'division');
-            if (anchor !== null) found.push(anchor);
-            if (picking && key !== null) {
-              hoverable(layer, style(key, true, true));
-              layer.on('click', (event: L.LeafletMouseEvent) => {
-                L.DomEvent.stopPropagation(event);
-                latest.current.onToggleRegion(key);
-              });
-            }
-          },
-        }).addTo(group);
-        setAnchors(found);
-      } catch (error) {
-        if (!stale()) setLoadError(error instanceof Error ? error.message : 'unknown');
       }
-    })();
+      for (const chunk of chunks) {
+        for (const line of [...chunk.lines, ...acrossTheSeam(chunk.lines)]) {
+          if (line.properties.k === 'state') continue;
+          if (chunkDraws(base(chunk.id), line.properties, drawnChunks)) {
+            lineLayer(line.geometry, styleOf(line.properties.k)).addTo(group);
+          }
+        }
+      }
+    } else if (closeFocus) {
+      for (const chunk of chunks) {
+        if (chunk.owner !== focusCountry) continue;
+        for (const line of chunk.lines) {
+          if (!chunkDraws(base(chunk.id), line.properties, drawnChunks)) continue;
+          lineLayer(line.geometry, styleOf(line.properties.k)).addTo(group);
+        }
+      }
+    } else if (focusTier !== undefined) {
+      for (const line of focusTier.lines) {
+        lineLayer(line.geometry, styleOf(line.properties.k)).addTo(group);
+      }
+    } else {
+      for (const line of world.lines) {
+        const { c, a, b } = line.properties;
+        if (c === focusCountry || a === focusCountry || b === focusCountry) {
+          lineLayer(line.geometry, styleOf(line.properties.k)).addTo(group);
+        }
+      }
+    }
+    setAnchors(found);
     return () => {
-      run.cancelled = true;
       // On unmount the map's own cleanup ran first (effects clean up in order); touching a
       // removed map throws `_leaflet_pos` (ERRORS E55).
-      if (map.current === instance) group.remove();
+      if (map.current === instance) {
+        group.remove();
+        highlights.remove();
+      }
     };
-  }, [tool, regionKeys, focusCountry, keyByCode, themeTick]);
+  }, [tool, regionKeys, focusCountry, keyByCode, themeTick, world, tiers, close]);
 
   // --- names on the map: areas, then cities and towns, thinned by zoom -----------
   // One canvas for every dot and name (E59). A DOM element per label leaked on each zoom --

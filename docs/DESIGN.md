@@ -714,8 +714,17 @@ approval.
 - The wheel scrolls the page past the map. It zooms the map only once the map has focus (a
   click or Tab), so scrolling the page never zooms the map out to an empty world. The same
   holds for the geofence editor's map (§16), where a drawing tool's first click focuses it.
+- Boundaries come in detail tiers from one shared topology (ADR-0041): a light world tier
+  to zoom 2, the world tier at 3 and 4, a country's own from zoom 5 (or once picked), and in
+  the geofence editor a close tier at zoom 8 and 9 with OpenStreetMap's coastline. A new tier replaces the old one only once it
+  has fully arrived; a failed load keeps what is drawn.
+- Areas are filled with no stroke. Coasts, international borders and division borders are one
+  line layer above them, each edge drawn once, in the colours the outlines always had; a
+  border two areas used to stroke is widened so that one stroke looks as the two did. Hover and selection are outlines in their own layer above the lines. Shapes reaching
+  within 40° of 180° are also drawn a world over, so the date line has no seam.
 - Zoom controls become two stacked `IconButton`s, top-left, `--overlay` with `--shadow-popover`.
-  Attribution is 11 px muted at the bottom-right, on `--overlay` at 80 %.
+  Attribution is 11 px muted at the bottom-right, on `--overlay` at 80 %. The editor's credits
+  OpenStreetMap for the close tier's coast (ODbL).
 - The legend is overlaid bottom-left inside the map on `--overlay`.
 - Interactions (as built in M5): hover brightens a border; a click selects with a 3 px `--text`
   outline; the sea or Escape clears it. Points sit in their own pane above the shapes, as

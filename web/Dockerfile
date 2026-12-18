@@ -33,6 +33,10 @@ RUN --mount=type=secret,id=local_ca \
 
 COPY web/ ./
 
+# The boundary tiers are committed as Brotli alone; write their plain and gzip copies so
+# Caddy can serve whichever a client accepts (ADR-0041).
+RUN node scripts/expand-boundaries.mjs
+
 # tsc --noEmit runs as part of `npm run build`: a type error fails the image
 # build rather than shipping. ES1 is enforced here as well as in CI.
 RUN npm run build
