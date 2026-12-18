@@ -1,8 +1,8 @@
 /**
- * Data display (DESIGN §5.4): Stat, StatStrip, DataTable, RankedList.
+ * Data display (DESIGN §5.4): Stat, StatStrip, DataTable, RankedList, TableScroll.
  */
 
-import type { ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon, type IconName } from '@/components/icons';
 import { InfoTip } from '@/components/ui/Tooltip';
 import { cssVars, cx } from '@/components/ui/util';
@@ -172,6 +172,56 @@ export interface Column<T> {
   readonly className?: string;
 }
 
+/**
+ * The box every table sits in (DESIGN §5.4, ERRORS E111): at most `--table-max-h` tall and
+ * the card's width, scrolling inside itself on either axis, column headers pinned. Only once it
+ * actually scrolls does it become a named, focusable region, so a keyboard can scroll it and a
+ * screen reader can find it (WCAG 2.1.1) without a short table adding a tab stop.
+ */
+export function TableScroll({
+  label,
+  children,
+}: {
+  /** The region's name: the table's caption. */
+  readonly label: string;
+  readonly children: ReactNode;
+}): React.JSX.Element {
+  const box = useRef<HTMLDivElement | null>(null);
+  const [scrolls, setScrolls] = useState(false);
+  useEffect(() => {
+    const element = box.current;
+    if (element === null) return undefined;
+    const check = (): void => {
+      // A chart's table is screen-reader-only until "Data" is pressed; a 1 px clipped box
+      // "scrolls", and must not become a tab stop nobody can see. Pressing "Data" resizes the
+      // box, so the observer checks again.
+      const hidden = element.closest('.sr-only') !== null;
+      setScrolls(
+        !hidden &&
+          (element.scrollHeight > element.clientHeight + 1 ||
+            element.scrollWidth > element.clientWidth + 1),
+      );
+    };
+    check();
+    // The box for a new card width, its first child for rows loaded later.
+    const observer = new ResizeObserver(check);
+    observer.observe(element);
+    if (element.firstElementChild !== null) observer.observe(element.firstElementChild);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+  return (
+    <div
+      ref={box}
+      className="dt-wrap"
+      {...(scrolls ? { role: 'region', 'aria-label': label, tabIndex: 0 } : {})}
+    >
+      {children}
+    </div>
+  );
+}
+
 /** A table for real data: hairline rows, strong headers, numbers right-aligned (DESIGN §5.4). */
 export function DataTable<T>({
   columns,
@@ -188,7 +238,7 @@ export function DataTable<T>({
   readonly compact?: boolean;
 }): React.JSX.Element {
   return (
-    <div className="dt-wrap">
+    <TableScroll label={caption}>
       <table className={cx('dt', compact && 'dt--compact')}>
         <caption className="sr-only">{caption}</caption>
         <thead>
@@ -212,7 +262,7 @@ export function DataTable<T>({
           ))}
         </tbody>
       </table>
-    </div>
+    </TableScroll>
   );
 }
 
@@ -260,58 +310,62 @@ export function RankedList({
   const named = rows.filter((r) => r.muted !== true);
   const top = Math.max(1, ...(named.length > 0 ? named : rows).map((r) => r.count));
   return (
-    <table className="ranked">
-      <caption className="sr-only">{caption}</caption>
-      <thead>
-        <tr>
-          <th scope="col">{labelHeader}</th>
-          <th scope="col" className="num">
-            {valueHeader}
-          </th>
-          <th scope="col" className="num share">
-            Share
-          </th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((r) => {
-          const selectable = onSelect !== undefined && r.muted !== true;
-          return (
-            <tr key={r.key} className={cx(r.muted === true && 'ranked__row--muted')}>
-              <td className="ranked__label">
-                <span
-                  className="ranked__bar"
-                  style={cssVars({ '--w': `${Math.min(100, (r.count / top) * 100).toFixed(1)}%` })}
-                  aria-hidden="true"
-                />
-                {selectable ? (
-                  <button
-                    type="button"
-                    className="ranked__name ranked__select"
-                    title={r.label}
-                    aria-label={`${selectHint ?? 'Filter to'} ${r.label}`}
-                    onClick={() => {
-                      onSelect(r.key);
-                    }}
-                  >
-                    {glyph(r.icon)}
-                    {r.label}
-                  </button>
-                ) : (
-                  <span className="ranked__name" title={r.label}>
-                    {glyph(r.icon)}
-                    {r.label}
-                  </span>
-                )}
-              </td>
-              <td className="num">{r.count.toLocaleString()}</td>
-              <td className="num share">
-                {r.share === null ? '—' : `${(r.share * 100).toFixed(1)}%`}
-              </td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+    <TableScroll label={caption}>
+      <table className="ranked">
+        <caption className="sr-only">{caption}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{labelHeader}</th>
+            <th scope="col" className="num">
+              {valueHeader}
+            </th>
+            <th scope="col" className="num share">
+              Share
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => {
+            const selectable = onSelect !== undefined && r.muted !== true;
+            return (
+              <tr key={r.key} className={cx(r.muted === true && 'ranked__row--muted')}>
+                <td className="ranked__label">
+                  <span
+                    className="ranked__bar"
+                    style={cssVars({
+                      '--w': `${Math.min(100, (r.count / top) * 100).toFixed(1)}%`,
+                    })}
+                    aria-hidden="true"
+                  />
+                  {selectable ? (
+                    <button
+                      type="button"
+                      className="ranked__name ranked__select"
+                      title={r.label}
+                      aria-label={`${selectHint ?? 'Filter to'} ${r.label}`}
+                      onClick={() => {
+                        onSelect(r.key);
+                      }}
+                    >
+                      {glyph(r.icon)}
+                      {r.label}
+                    </button>
+                  ) : (
+                    <span className="ranked__name" title={r.label}>
+                      {glyph(r.icon)}
+                      {r.label}
+                    </span>
+                  )}
+                </td>
+                <td className="num">{r.count.toLocaleString()}</td>
+                <td className="num share">
+                  {r.share === null ? '—' : `${(r.share * 100).toFixed(1)}%`}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </TableScroll>
   );
 }

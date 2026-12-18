@@ -19,6 +19,12 @@
  *
  * Colour is never the only signal (NFR7.AC3): every shaded area has a text tooltip and the
  * legend states its ranges in numbers. The map is keyboard-pannable (Leaflet's own handling).
+ *
+ * **It opens on the data** (DESIGN 6.6, ERRORS E109): fitted to the shaded areas and the points,
+ * or to India when there are none, once the container has a size -- and again whenever the
+ * container is resized, until the person has moved the map. The wheel scrolls the page; it
+ * zooms the map only once the map has focus (a click or Tab), so scrolling past the map no
+ * longer zooms it out to an empty ocean.
  */
 
 import 'leaflet/dist/leaflet.css';
@@ -29,6 +35,7 @@ import { escapeHtml } from '@/components/chartkit';
 import { Alert, Legend, type Swatch } from '@/components/ui';
 import { count, countryName } from '@/format';
 import { palette, type Palette } from '@/theme';
+import { fitBox, fitKey, INDIA, mainBox, type Box } from './fit';
 
 export type Layer = 'countries' | 'admin1';
 
@@ -82,6 +89,23 @@ function classes(values: readonly number[]): number[] {
 
 const POINTS_PANE = 'visit-points';
 
+/** How a fit is applied: never zoomed past the outlines' faithful range, never animated. */
+const FIT: L.FitBoundsOptions = { maxZoom: 6, padding: [16, 16], animate: false };
+
+/**
+ * Fit the map to a box, if its container has a size yet. A fit into a container Leaflet
+ * measured as empty is computed from a negative size and lands nowhere useful, so an unsized
+ * map waits for the resize observer instead (ERRORS E109).
+ *
+ * Not animated: the first load draws twice in quick succession, and Leaflet silently drops a
+ * view change made while a zoom animation is still running.
+ */
+function fit(instance: L.Map, box: Box): void {
+  const size = instance.getSize();
+  if (size.x < 64 || size.y < 64) return;
+  instance.fitBounds(L.latLngBounds([box[0][0], box[0][1]], [box[1][0], box[1][1]]), FIT);
+}
+
 function stateKey(country: string, name: string): string {
   return `${country}|${name}`;
 }
@@ -106,6 +130,11 @@ export default function VisitMap({
 }): React.JSX.Element {
   const element = useRef<HTMLDivElement | null>(null);
   const map = useRef<L.Map | null>(null);
+  // The view the map should show, what it was fitted for, and whether the person has since
+  // moved it (then a resize keeps their view rather than refitting).
+  const target = useRef<Box>(INDIA);
+  const fittedFor = useRef<string | null>(null);
+  const touched = useRef(false);
   const [themeTick, setThemeTick] = useState(0);
   const [boundaryError, setBoundaryError] = useState<string | null>(null);
   const [undrawn, setUndrawn] = useState<readonly string[]>([]);
@@ -122,16 +151,39 @@ export default function VisitMap({
   const steps = useMemo(() => classes([...counts.values()]), [counts]);
 
   useEffect(() => {
-    if (element.current === null) return undefined;
-    const instance = L.map(element.current, {
-      center: [20, 30],
-      zoom: 2,
+    const container = element.current;
+    if (container === null) return undefined;
+    const instance = L.map(container, {
       minZoom: 1,
       // The outlines are simplified to roughly 1 km; past this they stop being faithful.
       maxZoom: 7,
       worldCopyJump: true,
       keyboard: true,
+      // The wheel scrolls the page past the map; it zooms only while the map has focus.
+      scrollWheelZoom: false,
     });
+    instance.on('focus', () => {
+      instance.scrollWheelZoom.enable();
+    });
+    instance.on('blur', () => {
+      instance.scrollWheelZoom.disable();
+    });
+    // A view is needed before any layer is added; the real fit follows once there is data.
+    instance.setView([22, 80], 4, { animate: false });
+    fit(instance, target.current);
+    // Leaflet measures its container once and follows only window resizes, not a sidebar
+    // collapsing or a container that had no size yet when the map was made (ERRORS E109).
+    const resized = new ResizeObserver(() => {
+      instance.invalidateSize({ pan: false });
+      if (!touched.current) fit(instance, target.current);
+    });
+    resized.observe(container);
+    const touch = (): void => {
+      touched.current = true;
+    };
+    for (const name of ['pointerdown', 'wheel', 'keydown'] as const) {
+      container.addEventListener(name, touch, { passive: true });
+    }
     instance.attributionControl.setPrefix(false);
     instance.attributionControl.addAttribution(
       'Boundaries: <a href="https://www.naturalearthdata.com/">Natural Earth</a> · Names: <a href="https://www.geonames.org/">GeoNames</a>',
@@ -146,6 +198,10 @@ export default function VisitMap({
     window.addEventListener('tracelet:theme', onTheme);
     return () => {
       window.removeEventListener('tracelet:theme', onTheme);
+      resized.disconnect();
+      for (const name of ['pointerdown', 'wheel', 'keydown'] as const) {
+        container.removeEventListener(name, touch);
+      }
       instance.remove();
       map.current = null;
     };
@@ -203,6 +259,13 @@ export default function VisitMap({
     instance.on('click', clear);
     instance.on('keydown', onKey);
 
+    // What the view is fitted to: each shaded area's main polygon, keyed for `fitKey`.
+    const areas = new Map<string, Box>();
+    const placed = (key: string, geometry: GeoJSON.Geometry | null): void => {
+      const box = mainBox(geometry);
+      if (box !== null) areas.set(key, box);
+    };
+
     const draw = async (): Promise<void> => {
       const countries = await boundaries('/geo/countries.json');
       if (stale()) return;
@@ -223,6 +286,7 @@ export default function VisitMap({
             highlightable(() => shapes, shape);
             const code = props(feature).code;
             if (code !== undefined) pickable(shape, 'country', code);
+            if (code !== undefined && n > 0) placed(code, feature.geometry);
           },
         }).addTo(group);
         setUndrawn([]);
@@ -239,7 +303,6 @@ export default function VisitMap({
           interactive: false,
         }).addTo(group);
         const drawn = new Set<string>();
-        const shaded: L.GeoJSON[] = [];
         for (const file of files) {
           const layerShapes: L.GeoJSON = L.geoJSON(file, {
             // Every division keeps a border, so neighbours in the same shading band
@@ -255,10 +318,20 @@ export default function VisitMap({
               if (n > 0) drawn.add(divisionKey(feature));
               shape.bindTooltip(tip(featureName(feature), n), { sticky: true });
               highlightable(() => layerShapes, shape);
-              if (n > 0) pickable(shape, 'admin1', divisionKey(feature));
+              if (n > 0) {
+                pickable(shape, 'admin1', divisionKey(feature));
+                placed(divisionKey(feature), feature.geometry);
+              }
             },
           }).addTo(group);
-          shaded.push(layerShapes);
+        }
+        // No division drawn (none has an outline): fit to the visited countries instead.
+        if (areas.size === 0) {
+          const visited = new Set(data.countries.map((c) => c.country_code));
+          for (const feature of countries.features) {
+            const code = props(feature).code;
+            if (code !== undefined && visited.has(code)) placed(code, feature.geometry);
+          }
         }
         // Country borders over the divisions, for context everywhere else.
         L.geoJSON(countries, {
@@ -270,16 +343,18 @@ export default function VisitMap({
             .filter((a) => !drawn.has(stateKey(a.country_code, a.admin1)))
             .map((a) => `${a.admin1} (${a.country_code}): ${count(a.count)}`),
         );
-        const bounds = shaded.reduce<L.LatLngBounds | null>((acc, shapes) => {
-          const b = shapes.getBounds();
-          return acc === null ? b : acc.extend(b);
-        }, null);
-        if (bounds?.isValid() === true) {
-          // Not animated: the first load draws twice in quick succession, and Leaflet
-          // silently drops a view change made while a zoom animation is still running --
-          // the map stayed on the whole world.
-          instance.fitBounds(bounds, { maxZoom: 6, padding: [16, 16], animate: false });
-        }
+      }
+      // Refit only when the question changed (layer, period, filters), not on a redraw for a
+      // theme or a cluster size: the person's own pan and zoom are kept then.
+      const key = fitKey(layer, areas.keys());
+      if (fittedFor.current !== key) {
+        fittedFor.current = key;
+        touched.current = false;
+        target.current = fitBox(
+          [...areas.values()],
+          data.points.map((point) => [point.lat, point.lng] as const),
+        );
+        fit(instance, target.current);
       }
       for (const point of showPoints ? data.points : []) {
         L.circleMarker([point.lat, point.lng], {

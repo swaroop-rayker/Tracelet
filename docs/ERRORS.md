@@ -3381,6 +3381,114 @@ a tool version is not the whole environment.
 
 ---
 
+### E109 — The Geography map painted over the header and opened on an empty ocean
+
+**Status:** Fixed. **Milestone:** post-M9.2. **Date:** 2026-12-17.
+
+**Symptom.** Reported by the owner from production on 2026-12-16 (dark theme, desktop). On
+Analytics → Geography the map's outlines covered the sticky header, behind the "Analytics /
+Geography" breadcrumb and the search box; the +/− control sat on the breadcrumb; the map seemed
+to spill past its card at the top and right; and the view showed the empty Pacific with the
+Americas and Europe/Africa at the edges instead of the visits. Reproduced locally on both the
+Vite build and the Caddy-served production build, in every theme at 1440, 1024 and 390 px.
+
+**Root cause.** Three things, of which only the first was the suspected one.
+
+1. *No stacking context.* `.map` had `overflow: hidden` but no `z-index` and no `isolation`, so
+   Leaflet's panes (z-index 400–650) and controls (800–1000) stacked in the page's root context,
+   far above `--z-header` (30). Scrolled, the map's top slid under the sticky header and painted
+   over it. Clipping was never the problem: nothing drew outside the card's box. The "spill" at
+   the top and right was the map showing through the header and over the search box.
+2. *The wheel zoomed the map.* Leaflet's `scrollWheelZoom` is on by default and swallows the
+   wheel, so scrolling the page with the pointer over the map stopped scrolling and zoomed the
+   map out to the whole world, which with `worldCopyJump` fills the frame with ocean and
+   repeated continents at the edges. Doing so is also how you scroll the map under the header,
+   so the two symptoms arrived together.
+3. *The opening view was not fitted* on the Countries layer at all (a fixed `[20, 30]` at zoom 2),
+   and on the States layer to the whole extent of every division file drawn. Leaflet measures
+   its container once and follows only window resizes, so a container that changed size
+   without a window resize (a sidebar collapse) kept a stale view. ERRORS E39 records an
+   `invalidateSize()` before the fit; the code never had one.
+
+**Fix.** `.map` is `position: relative; isolation: isolate`, so all of Leaflet stacks inside
+the card. The wheel is off until the map has focus (a click or Tab), then on until it loses
+it. The view is fitted to the shaded areas (each by its largest polygon, so the United States
+and France do not span an ocean) and the points, or to India when there are none, by a pure
+module (`components/map/fit.ts`); only once the container has a size; again for a new layer,
+period or filter but not for a redraw; and again when a `ResizeObserver` reports a new size,
+until the person has moved the map. Isolation rather than a `z-index` on the panes: that would
+mean overriding Leaflet's whole ladder and keeping it below every popover and dialog. The
+geofence editor's map shares `.map`, so it was contained by the same rule; its wheel is now
+also off until it has focus (a drawing tool's first click gives it focus).
+
+**Prevention.** `components/map/map.test.ts`: `.map` must be an isolated, positioned, clipped
+box (fails on the old stylesheet), both Leaflet hosts must carry `.map`, `VisitMap` keeps the
+wheel off and observes its size, and the fit picks the mainland, unions areas and points, and
+defaults to India. A Playwright sweep against the Caddy build (three themes × three widths)
+asserted the header is topmost where the zoom control passes under it and that the wheel over
+the map scrolls the page.
+
+**Related:** E39, E40, ADR-0017, ADR-0020, DESIGN §6.6, F9.AC5.
+
+---
+
+### E110 — The Geography "Countries" list looked empty beside a long "States" list
+
+**Status:** Fixed. **Milestone:** post-M9.2. **Date:** 2026-12-17.
+
+**Symptom.** Noticed while checking E109. Under the Geography map, "Countries" showed its
+heading and nothing else at the top of its column. With one country, India's row sat half a
+column lower, and its bar was a large dark block about 400 px tall beside "States and
+provinces" (23 rows).
+
+**Root cause.** `.grid-2` stretches both cells to the taller one's height. `.subsection` is a
+grid with the default `align-content: normal`, which stretches its auto rows to fill the cell.
+The slack went to the table, a table hands extra height to its rows, and the single row grew
+to the whole column with its label vertically centred. It shows only when the two lists differ
+a lot in length, which a one-country period always does.
+
+**Fix.** `.subsection { align-content: start }`. Its rows take their content's height and the
+slack stays below the list. This covers every subsection, including the visit detail and
+visitor pages.
+
+**Prevention.** `styles/layout.test.ts` asserts the rule. The E109 screenshot matrix shows
+the two lists top-aligned in all three themes.
+
+**Related:** E109, DESIGN UI-7, F9.AC5.
+
+---
+
+### E111 — Long tables stretched pages to thousands of pixels
+
+**Status:** Fixed. **Milestone:** post-M9.2. **Date:** 2026-12-17.
+
+**Symptom.** Raised by the owner. A survey of every dashboard page at 1440, 1024 and 390 px
+(365-day period, local data) found no page wider than the viewport: E47's `.dt-wrap` already
+scrolled wide tables sideways. The stretching was vertical:
+- the Visits timeline ran to 5,600 px (15,000 at 390), and Automated traffic to 3,000;
+- a chart's "Data" view, once opened, to 14,600 px (365 rows);
+- Mobile networks by state to about 1,000 px, the Geography lists to 760, Inference's "Sources
+  to emitted level" to 760, and Detection's "Rules that fire most" to 540.
+
+**Root cause.** Tables had a width limit but no height limit, so their content set the page's
+height. RankedList had no wrapper at all.
+
+**Fix.** A `TableScroll` primitive wraps every table: `.dt-wrap` gains
+`max-height: var(--table-max-h)` (`min(70vh, 640px)`, a new layout token) and `overflow: auto`.
+Column headers are sticky, and the ranked list's header gets the card's fill. The Visits day
+headings, which stuck under the page header, now stick under the column headers. While the
+box scrolls it is a named region with `tabIndex=0` (WCAG 2.1.1); a short table stays a plain
+box, measured by a `ResizeObserver` that also sees rows added by "Load more". The help
+dialog's key table is left alone: the dialog scrolls as a whole.
+
+**Prevention.** `styles/layout.test.ts` asserts the cap, the sticky headers and the day-heading
+offset, and fails if any `.tsx` renders a `dt` or `ranked` table without `TableScroll`.
+`primitives.test.tsx` asserts a short table renders without a region or a tab stop.
+
+**Related:** E47, E110, DESIGN §5.4, NFR7.AC2.
+
+---
+
 Add entries here as bugs are found and fixed. Use the next available `E<n>` identifier and
 the same structure: symptom, root cause, fix, **prevention**.
 

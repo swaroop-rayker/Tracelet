@@ -27,6 +27,7 @@ import {
   Sparkline,
   Stat,
   Switch,
+  TableScroll,
 } from '@/components/ui';
 import { currentToasts, dismissToast, toast } from '@/components/ui/toast';
 import { middleTruncate, relativeTime } from '@/components/ui/util';
@@ -338,5 +339,16 @@ describe('helpers', () => {
     const markup = html(<Identifier value="01J9X4TQ7B2M5ZK8R1C3V6N0PW" />);
     expect(markup).toContain('title="01J9X4TQ7B2M5ZK8R1C3V6N0PW"');
     expect(textOf(markup)).toContain('01J9X4…N0PW');
+  });
+});
+
+describe('TableScroll (E111)', () => {
+  it('is a plain box until it scrolls: no tab stop, no landmark for a short table', () => {
+    const html = renderToStaticMarkup(
+      <TableScroll label="Visits by country">
+        <table />
+      </TableScroll>,
+    );
+    expect(html).toBe('<div class="dt-wrap"><table></table></div>');
   });
 });

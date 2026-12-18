@@ -490,6 +490,15 @@ export default function GeofenceMap(props: GeofenceMapProps): React.JSX.Element 
       zoomDelta: 1,
       worldCopyJump: true,
       keyboard: true,
+      // The wheel scrolls the page past the map; it zooms only while the map has focus (a
+      // click, a drawing tool's first click, or Tab), as on the visit map (ERRORS E109).
+      scrollWheelZoom: false,
+    });
+    instance.on('focus', () => {
+      instance.scrollWheelZoom.enable();
+    });
+    instance.on('blur', () => {
+      instance.scrollWheelZoom.disable();
     });
     for (const [name, z] of Object.entries(PANE_Z)) {
       // CSSOM, not a style attribute: allowed by the CSP (as VisitMap's points pane).

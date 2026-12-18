@@ -820,7 +820,21 @@
      scroller instead of widening the page: Visits was 34 px too wide at 1024 (ERRORS E47). */
   position: relative;
   max-width: 100%;
-  overflow-x: auto;
+  /* A long table scrolls inside its card instead of stretching the page: Visits ran to
+     5,600 px, a chart's data view to 14,600 (ERRORS E111). The header row stays in view. */
+  max-height: var(--table-max-h);
+  overflow: auto;
+}
+
+.dt-wrap thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+/* The ranked list's header has no fill of its own; sticky, it needs the card's. */
+.dt-wrap .ranked thead th {
+  background: var(--surface);
 }
 
 .dt {

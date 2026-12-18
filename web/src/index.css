@@ -136,6 +136,8 @@
   --control-h-sm: 28px;
   --row-h: 48px;
   --row-h-compact: 40px;
+  /* The tallest a table grows before it scrolls inside its card (ERRORS E111). */
+  --table-max-h: min(70vh, 640px);
   --gutter: 32px;
 
   /* Stacking. */
@@ -672,7 +674,8 @@ input:not([class]):focus-visible {
 a:focus-visible,
 select:focus-visible,
 summary:focus-visible,
-.map:focus-visible {
+.map:focus-visible,
+.dt-wrap:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

@@ -28,6 +28,7 @@ export {
   Stat,
   StatStrip,
   Stats,
+  TableScroll,
   type Column,
   type Delta,
   type RankedRow,
